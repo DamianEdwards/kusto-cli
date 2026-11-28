@@ -108,4 +108,4 @@ jobs:
               f"-mt {threaded_median / 1000:g}s; change {change:+.1f}%."
           )
           PY
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
