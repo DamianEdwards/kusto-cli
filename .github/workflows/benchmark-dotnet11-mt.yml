@@ -1,0 +1,111 @@
+name: Temporary .NET 11 -mt benchmark
+
+on:
+  push:
+    branches: [damianedwards-kusto-cli-msbuild-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Benchmark standard vs. multithreaded MSBuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/benchmark.tsv"
+          : > "$results"
+
+          run_sample() {
+            local sample="$1"
+            local mode="$2"
+            local suffix=()
+            if [[ "$mode" == "mt" ]]; then
+              suffix=(-mt)
+            fi
+
+            rm -rf artifacts
+            dotnet restore kusto.slnx --nologo --tl:off
+
+            local started ended
+            started=$(date +%s%N)
+            dotnet build kusto.slnx --configuration Release --no-restore --nologo --tl:off -p:ContinuousIntegrationBuild=true "${suffix[@]}"
+            ended=$(date +%s%N)
+            printf '%s\t%s\tbuild\t%s\n' "$sample" "$mode" "$(((ended - started) / 1000000))" >> "$results"
+
+            started=$(date +%s%N)
+            dotnet test kusto.slnx --configuration Release --no-build --nologo --tl:off "${suffix[@]}"
+            ended=$(date +%s%N)
+            printf '%s\t%s\ttest\t%s\n' "$sample" "$mode" "$(((ended - started) / 1000000))" >> "$results"
+
+            started=$(date +%s%N)
+            dotnet publish ./src/Kusto.Cli/Kusto.Cli.csproj --configuration Release --runtime linux-x64 --self-contained true --nologo --tl:off -p:ContinuousIntegrationBuild=true "${suffix[@]}"
+            ended=$(date +%s%N)
+            printf '%s\t%s\tpublish\t%s\n' "$sample" "$mode" "$(((ended - started) / 1000000))" >> "$results"
+          }
+
+          for sample in 1 2 3 4 5; do
+            if (( sample % 2 == 1 )); then
+              run_sample "$sample" standard
+              run_sample "$sample" mt
+            else
+              run_sample "$sample" mt
+              run_sample "$sample" standard
+            fi
+          done
+
+          {
+            echo "## .NET 11 MSBuild benchmark"
+            echo
+            echo "Five paired, alternating cycles on one GitHub-hosted Ubuntu runner. Each cycle removes build artifacts, restores packages, then times the existing CI build, test, and Linux NativeAOT publish commands. NuGet packages remain cached across samples."
+            echo
+            echo "| Pair | Mode | Command | Milliseconds |"
+            echo "|---:|---|---|---:|"
+            awk -F '\t' '{ printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }' "$results"
+            echo
+            python3 - "$results" <<'PY'
+          import statistics
+          import sys
+
+          records = {}
+          with open(sys.argv[1], encoding="utf-8") as file:
+              for line in file:
+                  sample, mode, command, milliseconds = line.rstrip().split("\t")
+                  records.setdefault((mode, command), []).append(int(milliseconds))
+
+          print("| Command | Standard median (range) | -mt median (range) | Change |")
+          print("|---|---:|---:|---:|")
+          for command in ("build", "test", "publish"):
+              standard = records[("standard", command)]
+              threaded = records[("mt", command)]
+              standard_median = statistics.median(standard)
+              threaded_median = statistics.median(threaded)
+              change = (threaded_median / standard_median - 1) * 100
+              print(
+              f"| {command} | {standard_median / 1000:g}s ({min(standard) / 1000:g}–{max(standard) / 1000:g}s) | "
+              f"{threaded_median / 1000:g}s ({min(threaded) / 1000:g}–{max(threaded) / 1000:g}s) | {change:+.1f}% |"
+              )
+          standard_total = [sum(records[("standard", c)][i] for c in ("build", "test", "publish")) for i in range(5)]
+          threaded_total = [sum(records[("mt", c)][i] for c in ("build", "test", "publish")) for i in range(5)]
+          standard_median = statistics.median(standard_total)
+          threaded_median = statistics.median(threaded_total)
+          change = (threaded_median / standard_median - 1) * 100
+          print(
+              f"\nEnd-to-end build/test/publish median: standard {standard_median / 1000:g}s; "
+              f"-mt {threaded_median / 1000:g}s; change {change:+.1f}%."
+          )
+          PY
+          } >> "$GITHUB_STEP_SUMMARY"
