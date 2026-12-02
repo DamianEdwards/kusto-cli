@@ -257,6 +257,112 @@ public sealed class NotesManagerTests : IDisposable
         Assert.Null(NotesManager.BuildInheritedNotesPointer(_config, document, NoteScope.Global));
     }
 
+    [Fact]
+    public async Task AddSnippetAsync_SavesNamedKqlNoteAndRejectsDuplicateNamesInScope()
+    {
+        var env = CreateEnvironment();
+        var database = NoteScope.ForDatabase(HelpUrl, "Samples");
+
+        var output = await env.Manager.AddSnippetAsync(_config, database, "stormStates", "let stormStates = StormEvents | distinct State;", default);
+
+        Assert.Equal("Saved KQL snippet 'stormStates' as help/Samples#1 to database 'Samples' on 'https://help.kusto.windows.net'. Use it with: kusto query --use stormStates \"...\"", output.Message);
+        var note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(database));
+        Assert.True(note.IsKqlSnippet);
+        Assert.Equal("stormStates", note.Name);
+
+        var duplicate = await Assert.ThrowsAsync<UserFacingException>(() =>
+            env.Manager.AddSnippetAsync(_config, database, "STORMSTATES", "let STORMSTATES = 1;", default));
+        Assert.Contains("already exists for database help/Samples (help/Samples#1)", duplicate.Message, StringComparison.Ordinal);
+
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "stormStates", "let stormStates = 1;", default);
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            env.Manager.AddSnippetAsync(_config, NoteScope.Global, "bad", "StormEvents | take 1", default));
+        Assert.Equal(2, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Fact]
+    public async Task ListAsync_ShowsSnippetKindAndNameAndFiltersWithKqlOnly()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Plain note", default);
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "stormStates", "// Distinct states\nlet stormStates = StormEvents | distinct State;", default);
+
+        var output = await env.Manager.ListAsync(_config, new NotesListOptions(), default);
+        Assert.Equal("Plain note", output.Table!.Rows[0][2]);
+        Assert.Equal("[kql stormStates] // Distinct states", output.Table.Rows[1][2]);
+
+        using var json = JsonDocument.Parse(new OutputFormatter().Format(output, OutputFormat.Json));
+        var notes = json.RootElement.GetProperty("notes");
+        Assert.Equal("text", notes[0].GetProperty("kind").GetString());
+        Assert.False(notes[0].TryGetProperty("name", out _));
+        Assert.Equal("kql", notes[1].GetProperty("kind").GetString());
+        Assert.Equal("stormStates", notes[1].GetProperty("name").GetString());
+
+        var kqlOnly = await env.Manager.ListAsync(_config, new NotesListOptions(KqlOnly: true), default);
+        Assert.Equal("global#2", Assert.Single(kqlOnly.Table!.Rows)[0]);
+        var byName = await env.Manager.ListAsync(_config, new NotesListOptions(Search: "stormstates"), default);
+        Assert.Single(byName.Table!.Rows);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_KeepsSnippetNameAndValidatesKql()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "a", "let a = 1;", default);
+        var reference = new NoteReference(NoteScope.Global, 1);
+
+        await Assert.ThrowsAsync<UserFacingException>(() => env.Manager.UpdateAsync(_config, reference, "let a = 1", default));
+        await env.Manager.UpdateAsync(_config, reference, "let a = 2;", default);
+
+        var note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(NoteScope.Global));
+        Assert.Equal("a", note.Name);
+        Assert.True(note.IsKqlSnippet);
+        Assert.Equal("let a = 2;", note.Text);
+    }
+
+    [Fact]
+    public async Task NotesFile_WithoutKind_ReadsAsTextAndTextNotesOmitSnippetFields()
+    {
+        var notesPath = Path.Combine(_root, "home", "notes.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(notesPath)!);
+        await File.WriteAllTextAsync(notesPath, """
+            { "formatVersion": 1, "migrations": ["schema-cache-table-notes"], "scopes": [ { "notes": [ { "text": "Existing note" } ] } ] }
+            """);
+        var env = CreateEnvironment();
+
+        var existing = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(NoteScope.Global));
+        Assert.False(existing.IsKqlSnippet);
+
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "a", "let a = 1;", default);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(notesPath));
+        Assert.Equal(1, json.RootElement.GetProperty("formatVersion").GetInt32());
+        var notes = json.RootElement.GetProperty("scopes")[0].GetProperty("notes");
+        Assert.False(notes[0].TryGetProperty("kind", out _));
+        Assert.False(notes[0].TryGetProperty("name", out _));
+        Assert.Equal("kql", notes[1].GetProperty("kind").GetString());
+        Assert.Equal("a", notes[1].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task ImportAsync_RoundTripsSnippetsAndSkipsExistingNames()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "a", "let a = 1;", default);
+        var file = Path.Combine(_root, "export.json");
+        await env.Manager.ExportAsync(_config, file, default);
+        await env.Manager.ClearAsync(_config, null, force: true, default);
+        await env.Manager.AddSnippetAsync(_config, NoteScope.Global, "b", "let b = 1;", default);
+
+        await env.Manager.ImportAsync(_config, file, default);
+        await env.Manager.UpdateAsync(_config, new NoteReference(NoteScope.Global, 2), "let a = 2;", default);
+        var output = await env.Manager.ImportAsync(_config, file, default);
+
+        Assert.Contains("Skipped 1 note", output.Message, StringComparison.Ordinal);
+        var notes = (await env.Store.ReadAsync(_config, default)).GetNotes(NoteScope.Global);
+        Assert.Equal(["b", "a"], notes.Select(note => note.Name));
+        Assert.All(notes, note => Assert.True(note.IsKqlSnippet));
+    }
+
     private (NotesManager Manager, FileNotesStore Store) CreateEnvironment(
         IConfirmationPrompt? prompt = null,
         IKustoService? kustoService = null,

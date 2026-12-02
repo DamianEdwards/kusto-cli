@@ -248,6 +248,28 @@ public sealed class ContextManagerTests : IDisposable
         Assert.True(runtime.Hints.ContextRunRecorded);
     }
 
+    [Fact]
+    public async Task BuildAsync_ListsSnippetsInTheirOwnSection()
+    {
+        await AddNoteAsync(NoteScope.ForDatabase(HelpUrl, "Samples"), "Samples summary");
+        await _notesStore.UpdateAsync(_config, document => document.AddNoteIfMissing(
+            NoteScope.ForDatabase(HelpUrl, "Samples"),
+            new NoteEntry { Name = "stormStates", Kind = NoteKinds.Kql, Text = "// Distinct states\nlet stormStates = StormEvents | distinct State;" }), default);
+
+        var output = await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Human, default);
+        var text = _formatter.Format(output, OutputFormat.Human);
+
+        Assert.Contains("KQL snippets (kusto query --use <name>)" + Environment.NewLine + "  stormStates (help/Samples#2): // Distinct states", text, StringComparison.Ordinal);
+        Assert.Contains("kusto query --use stormStates \"stormStates | take 10\" --cluster help --database Samples", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("help/Samples#2: ", text, StringComparison.Ordinal);
+
+        var json = Deserialize(await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Json, default));
+        var snippet = Assert.Single(json.Snippets);
+        Assert.Equal("stormStates", snippet.Name);
+        Assert.Equal("database", snippet.Scope);
+        Assert.DoesNotContain(json.NotesIndex, note => note.Kind == NoteKinds.Kql);
+    }
+
     private ContextManager CreateManager()
         => new(_notesStore, _offlineStore, _formatter, NullLogger<ContextManager>.Instance);
 

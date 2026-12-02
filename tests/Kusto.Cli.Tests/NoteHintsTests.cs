@@ -74,8 +74,8 @@ public sealed class NoteHintsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, "No saved notes for help/Samples. Save useful facts for next time: kusto notes add --cluster help --database Samples \"...\" (or --table <name>)")]
-    [InlineData(true, "No saved notes for help/Samples. AI agents: if the user gave you durable facts (which tables to use, key columns, filters, gotchas), ask the user whether to save them for future sessions: kusto notes add --cluster help --database Samples \"...\" (or --table <name>)")]
+    [InlineData(false, "No saved notes for help/Samples. Save useful facts for next time: kusto notes add --cluster help --database Samples \"...\" (or --table <name>). Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.")]
+    [InlineData(true, "No saved notes for help/Samples. AI agents: if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: kusto notes add --cluster help --database Samples \"...\" (or --table <name>). Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.")]
     public void QueryHints_SuggestSavingWhenDatabaseHasNoNotes(bool agent, string expected)
     {
         AddNote(NoteScope.ForDatabase(HelpUrl, "Other"));

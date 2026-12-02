@@ -137,6 +137,9 @@ public interface INotesManager
     Task<CliOutput> ListAsync(KustoConfig config, NotesListOptions options, CancellationToken cancellationToken);
     Task<CliOutput> ShowAsync(KustoConfig config, NoteScope scope, int? noteId, bool includeInherited, CancellationToken cancellationToken);
     Task<CliOutput> AddAsync(KustoConfig config, NoteScope scope, string text, CancellationToken cancellationToken);
+
+    /// <summary>Saves a named KQL snippet for <c>kusto query --use</c>. Names are unique within a scope.</summary>
+    Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, CancellationToken cancellationToken);
     Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string text, CancellationToken cancellationToken);
     Task<CliOutput> DeleteAsync(KustoConfig config, NoteReference reference, CancellationToken cancellationToken);
 

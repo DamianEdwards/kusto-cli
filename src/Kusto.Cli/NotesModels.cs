@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Kusto.Cli;
 
 public enum NoteScopeKind
@@ -152,6 +154,12 @@ public sealed class NotesDocument
             return false;
         }
 
+        // Snippet names must stay unique within a scope, so an imported snippet never shadows an existing one.
+        if (note.IsKqlSnippet && entry.FindSnippet(note.Name) is not null)
+        {
+            return false;
+        }
+
         note.Text = text;
         entry.Notes.Add(note);
         return true;
@@ -168,13 +176,39 @@ public sealed class NoteScopeEntry
     public List<NoteEntry> Notes { get; set; } = [];
 
     public NoteScope GetScope() => NoteScope.Create(ClusterUrl, Database, Table);
+
+    /// <summary>Finds a KQL snippet in this scope by name (case-insensitive).</summary>
+    public NoteEntry? FindSnippet(string? name)
+        => string.IsNullOrWhiteSpace(name)
+            ? null
+            : Notes.FirstOrDefault(note => note.IsKqlSnippet && string.Equals(note.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+}
+
+public static class NoteKinds
+{
+    public const string Text = "text";
+    public const string Kql = "kql";
 }
 
 public sealed class NoteEntry
 {
+    /// <summary>Snippet name used by <c>kusto query --use</c>; set for KQL snippets only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; set; }
+
+    /// <summary><see cref="NoteKinds.Kql"/> for saved KQL snippets; <see langword="null"/> (written by older versions) means text.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Kind { get; set; }
+
     public string Text { get; set; } = string.Empty;
     public DateTimeOffset? CreatedAtUtc { get; set; }
     public DateTimeOffset? UpdatedAtUtc { get; set; }
+
+    [JsonIgnore]
+    public bool IsKqlSnippet => string.Equals(Kind, NoteKinds.Kql, StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public string EffectiveKind => IsKqlSnippet ? NoteKinds.Kql : NoteKinds.Text;
 }
 
 /// <summary>JSON shape for <c>kusto notes list --format json</c>.</summary>
@@ -199,9 +233,17 @@ public sealed class NoteListItem
     public string? Ref { get; init; }
     public NoteScopeInfo Scope { get; init; } = new();
     public int Id { get; init; }
+
+    /// <summary><c>text</c> or <c>kql</c>.</summary>
+    public string Kind { get; init; } = NoteKinds.Text;
+
+    /// <summary>Snippet name for <c>kql</c> notes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; init; }
+
     public string Summary { get; init; } = string.Empty;
 
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Text { get; init; }
 
     public int Chars { get; init; }

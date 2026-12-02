@@ -129,11 +129,16 @@ public static class CommandFactory
                             ["Notes", "kusto notes list --search \"StormEvents state\""],
                             ["Notes", "kusto notes show --cluster help --database Samples --table StormEvents"],
                             ["Notes", "kusto notes add --cluster help --database Samples \"Use StormEvents for weather samples.\""],
+                            ["KQL snippets", "kusto notes add --kql --name stormStates --cluster help --database Samples \"let stormStates = StormEvents | distinct State;\""],
+                            ["KQL snippets", "kusto notes add --kql --name aspireCliEvents --cluster help --database Samples --file .\\queries\\aspire-cli-events.kql"],
+                            ["KQL snippets", "kusto query --use stormStates \"stormStates | take 5\" --cluster help --database Samples"],
+                            ["KQL snippets", "kusto notes list --kql"],
                             ["Agent workflow", "1. kusto context --format json"],
                             ["Agent workflow", "2. kusto notes show --cluster help --database Samples --table StormEvents"],
                             ["Agent workflow", "3. kusto table show StormEvents --cluster help --database Samples"],
                             ["Agent workflow", "4. kusto query \"StormEvents | take 5\" --cluster help --database Samples --format json"],
                             ["Agent workflow", "5. Ask the user first, then: kusto notes add --cluster help --database Samples --table StormEvents \"State holds US state names in upper case.\""],
+                            ["Agent workflow", "6. Reusable KQL the user keeps pasting (ask first): kusto notes add --kql --name <name> --cluster help --database Samples --file <path>; then kusto query --use <name> \"...\""],
                             ["Optional aliases", "aliases | clusters | db | databases | tables | note | ls | get | schema | rm | delete | edit | use | run | exec | --db | --limit | -f"]
                         ])
                 }), cancellationToken);
@@ -1068,11 +1073,17 @@ public static class CommandFactory
             Description = $"PNG height in pixels for --output-chart (default {ChartStyle.DefaultHeight}, range {ChartStyle.MinDimension}..{ChartStyle.MaxDimension}).",
             DefaultValueFactory = _ => ChartStyle.DefaultHeight
         };
+        var useOption = new Option<string[]>("--use")
+        {
+            Description = "Prepend saved KQL snippets by name (comma-separated or repeated), resolved from the query's table, database, cluster, then global notes. Save one with 'kusto notes add --kql --name <name>'.",
+            Arity = ArgumentArity.OneOrMore
+        };
 
         queryCommand.Add(queryArgument);
         queryCommand.Add(queryFileOption);
         queryCommand.Add(clusterOption);
         queryCommand.Add(databaseOption);
+        queryCommand.Add(useOption);
         queryCommand.Add(showStatsOption);
         queryCommand.Add(chartOption);
         queryCommand.Add(outputChartOption);
@@ -1084,6 +1095,7 @@ public static class CommandFactory
             var queryFile = parseResult.GetValue(queryFileOption);
             var clusterReference = parseResult.GetValue(clusterOption);
             var databaseName = parseResult.GetValue(databaseOption);
+            var useValues = parseResult.GetValue(useOption);
             var showStats = parseResult.GetValue(showStatsOption);
             var showChart = parseResult.GetValue(chartOption);
             var chartOutputPath = parseResult.GetValue(outputChartOption);
@@ -1116,6 +1128,7 @@ public static class CommandFactory
                 }
 
                 var config = await runtime.ConfigStore.LoadAsync(ct);
+                var snippetNames = KqlSnippets.ParseNames(useValues);
                 var resolvedCluster = runtime.ConnectionResolver.ResolveCluster(config, clusterReference);
                 var resolvedDatabase = runtime.ConnectionResolver.ResolveDatabase(config, resolvedCluster.Url, databaseName);
                 var query = await QueryTextResolver.ResolveAsync(
@@ -1125,6 +1138,13 @@ public static class CommandFactory
                     Console.In,
                     ct);
                 QueryValidator.Validate(query);
+                if (snippetNames.Count > 0)
+                {
+                    var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
+                    var snippets = KqlSnippets.Resolve(config, notesDocument, resolvedCluster.Url, resolvedDatabase, snippetNames, query);
+                    query = KqlSnippets.Combine(snippets, query);
+                    QueryValidator.Validate(query, "The query is invalid after prepending snippets (" + string.Join(", ", snippetNames) + ")");
+                }
 
                 var result = await runtime.KustoService.ExecuteQueryAsync(
                     resolvedCluster,

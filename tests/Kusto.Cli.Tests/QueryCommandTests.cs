@@ -107,6 +107,52 @@ public sealed class QueryCommandTests
     }
 
     [Fact]
+    public async Task Query_WithUnknownSnippet_FailsLocallyBeforeSending()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"kusto-query-use-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var variables = new Dictionary<string, string?>
+        {
+            ["KUSTO_HOME"] = root,
+            ["KUSTO_CONFIG_PATH"] = Path.Combine(root, "config.json"),
+            ["KUSTO_NOTES_PATH"] = Path.Combine(root, "notes.json"),
+            ["KUSTO_SCHEMA_CACHE_PATH"] = Path.Combine(root, "cache"),
+            ["KUSTO_HINTS"] = "off"
+        };
+        var original = variables.Keys.ToDictionary(key => key, Environment.GetEnvironmentVariable);
+        var originalError = Console.Error;
+        using var errorWriter = new StringWriter();
+        Console.SetError(errorWriter);
+
+        try
+        {
+            foreach (var (key, value) in variables)
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+
+            // Port 9 discards traffic, so a request that was sent would fail with a different error.
+            var exitCode = await CommandFactory.CreateRootCommand().Parse(
+                    ["query", "--use", "missingSnippet", "missingSnippet | take 1", "--cluster", "https://localhost:9", "--database", "Samples"],
+                    new ParserConfiguration())
+                .InvokeAsync();
+
+            Assert.Equal(1, exitCode);
+            Assert.Contains("No KQL snippet named 'missingSnippet' saved for localhost/Samples", errorWriter.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(originalError);
+            foreach (var (key, value) in original)
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Query_WithOutputChartWidth_WithoutOutputChart_ReturnsError()
     {
         var rootCommand = CommandFactory.CreateRootCommand();
