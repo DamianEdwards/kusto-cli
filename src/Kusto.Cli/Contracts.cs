@@ -62,6 +62,24 @@ public interface ITableSchemaProvider
         CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// User-authored notes, scoped globally or to a cluster, database, or table. Every access first
+/// ensures notes stored by earlier versions in the schema cache have been migrated, so call
+/// <see cref="ReadAsync"/> before rewriting or deleting schema cache entries.
+/// </summary>
+public interface INotesStore
+{
+    string NotesPath { get; }
+
+    Task<NotesDocument> ReadAsync(KustoConfig config, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Runs <paramref name="update"/> against the latest document under an exclusive write lock and
+    /// saves the result atomically. Exceptions thrown by <paramref name="update"/> abort the save.
+    /// </summary>
+    Task<T> UpdateAsync<T>(KustoConfig config, Func<NotesDocument, T> update, CancellationToken cancellationToken);
+}
+
 public interface ITableOfflineDataManager
 {
     Task<CliOutput> ShowTableNotesAsync(
@@ -125,6 +143,7 @@ public sealed class CliRuntime(
     IClusterAuthenticationService clusterAuthenticationService,
     ITableSchemaProvider tableSchemaProvider,
     ITableOfflineDataManager tableOfflineDataManager,
+    INotesStore notesStore,
     IConfirmationPrompt confirmationPrompt,
     IOutputFormatter outputFormatter,
     params IDisposable[] additionalDisposables) : IDisposable
@@ -138,6 +157,7 @@ public sealed class CliRuntime(
     public IClusterAuthenticationService ClusterAuthenticationService { get; } = clusterAuthenticationService;
     public ITableSchemaProvider TableSchemaProvider { get; } = tableSchemaProvider;
     public ITableOfflineDataManager TableOfflineDataManager { get; } = tableOfflineDataManager;
+    public INotesStore NotesStore { get; } = notesStore;
     public IConfirmationPrompt ConfirmationPrompt { get; } = confirmationPrompt;
     public IOutputFormatter OutputFormatter { get; } = outputFormatter;
 

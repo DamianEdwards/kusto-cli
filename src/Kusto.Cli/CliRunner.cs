@@ -163,14 +163,21 @@ public static class CliRunner
         var kustoService = new KustoHttpService(httpClient, tokenProvider, loggerFactory.CreateLogger<KustoHttpService>());
         var settingsResolver = new SchemaCacheSettingsResolver();
         var offlineTableDataStore = new OfflineTableDataStore(settingsResolver, loggerFactory.CreateLogger<OfflineTableDataStore>());
+        var notesStore = new FileNotesStore(
+            AppPaths.GetNotesPath(),
+            offlineTableDataStore,
+            stderrWriter ?? Console.Error,
+            loggerFactory.CreateLogger<FileNotesStore>());
         var tableSchemaProvider = new TableSchemaProvider(
             kustoService,
             offlineTableDataStore,
+            notesStore,
             settingsResolver,
             loggerFactory.CreateLogger<TableSchemaProvider>());
         var tableOfflineDataManager = new TableOfflineDataManager(
             kustoService,
             offlineTableDataStore,
+            notesStore,
             loggerFactory.CreateLogger<TableOfflineDataManager>());
         var confirmationPrompt = new ConsoleConfirmationPrompt(Console.In, stderrWriter ?? Console.Error);
         var formatter = new OutputFormatter();
@@ -185,6 +192,7 @@ public static class CliRunner
             clusterAuthenticationService,
             tableSchemaProvider,
             tableOfflineDataManager,
+            notesStore,
             confirmationPrompt,
             formatter,
             metadataHttpClient);

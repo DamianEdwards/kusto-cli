@@ -291,7 +291,7 @@ If a query returns visualization metadata but `--chart` is omitted, the CLI will
 
 ## Offline table data
 
-`table show` uses on-disk offline table data by default for repeated schema discovery. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`, includes table and column docstrings in `table show`, and lets you attach per-table notes that are echoed back in `table show`.
+`table show` uses on-disk offline table data by default for repeated schema discovery. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`, includes table and column docstrings in `table show`, and lets you attach per-table notes that are echoed back in `table show`. Notes are saved separately from the cache in `notes.json` in the kusto home directory, so clearing the cache never removes them.
 
 For configuration, cache locations, disable/override behavior, and offline-data management examples, see [docs/schema-cache.md](docs/schema-cache.md).
 

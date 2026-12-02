@@ -67,7 +67,8 @@ public sealed class OfflineTableDataStore(
         cacheEntry.CacheFormatVersion = CacheFormatVersion;
         cacheEntry.ClusterUrl = normalizedClusterUrl;
         cacheEntry.DatabaseName = cacheEntry.DatabaseName.Trim();
-        cacheEntry.TableNotes = NormalizeNotes(cacheEntry.TableNotes);
+        // Notes live in INotesStore; drop any legacy notes whenever an entry is rewritten.
+        cacheEntry.TableNotes = null;
 
         var temporaryPath = Path.Combine(directory, $"{Path.GetFileName(cachePath)}.{Guid.NewGuid():N}.tmp");
 
@@ -147,7 +148,7 @@ public sealed class OfflineTableDataStore(
 
             cacheEntry.ClusterUrl = ClusterUtilities.NormalizeClusterUrl(cacheEntry.ClusterUrl);
             cacheEntry.DatabaseName = cacheEntry.DatabaseName.Trim();
-            cacheEntry.TableNotes = NormalizeNotes(cacheEntry.TableNotes);
+            cacheEntry.TableNotes = NormalizeLegacyNotes(cacheEntry.TableNotes);
             return cacheEntry;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or UserFacingException)
@@ -157,7 +158,7 @@ public sealed class OfflineTableDataStore(
         }
     }
 
-    private static Dictionary<string, List<string>> NormalizeNotes(Dictionary<string, List<string>>? tableNotes)
+    internal static Dictionary<string, List<string>> NormalizeLegacyNotes(Dictionary<string, List<string>>? tableNotes)
     {
         var normalized = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         if (tableNotes is null)

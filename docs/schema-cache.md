@@ -1,13 +1,14 @@
 # Offline table data
 
-`table show` uses on-disk offline table data by default. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`, and stores per-table notes alongside that cached schema data.
+`table show` uses on-disk offline table data by default. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`.
 
 That means the offline data currently covers:
 
 - cached table schema details used by `table show`
 - table-level docstrings
 - column-level docstrings when Kusto returns them in the schema payload
-- per-table notes created with `table notes`
+
+Notes created with `table notes` are user data, not cache, and are stored separately (see [Saved notes](#saved-notes)). `table show` still echoes a table's notes.
 
 ## Defaults
 
@@ -25,7 +26,28 @@ That means the offline data currently covers:
 
 Set `KUSTO_SCHEMA_CACHE_ENABLED=false` or `"enabled": false` in `config.json` if you want to turn off automatic schema reuse for `table show`.
 
-Notes and manual offline-data operations still use the same on-disk location, and `table show --refresh-offline-data` can repopulate the cache on demand.
+Manual offline-data operations still use the same on-disk location, and `table show --refresh-offline-data` can repopulate the cache on demand.
+
+## Saved notes
+
+Notes are stored in `notes.json` in the kusto home directory (`KUSTO_HOME`, else the directory of `KUSTO_CONFIG_PATH`, else `~/.kusto`). Set `KUSTO_NOTES_PATH` to use a different file. Deleting or clearing the schema cache never removes notes.
+
+The notes file supports global, cluster, database, and table scopes; today the `table notes` command manages table-scoped notes. Notes are numbered sequentially within each scope in list order, so IDs can shift after a delete.
+
+Several `kusto` processes can update notes at the same time: writes take a short-lived `notes.json.lock` file and replace `notes.json` atomically. If `notes.json` can't be read, kusto doesn't overwrite it; the next notes change moves it to `notes.json.corrupt-<timestamp>` and reports where it went.
+
+### Upgrading from earlier versions
+
+Earlier versions stored table notes inside schema-cache entries. The first time a command reads or writes notes, kusto moves those notes into `notes.json` automatically:
+
+1. A backup of the legacy notes is written to `notes-migration-backup-<timestamp>.json` next to `notes.json` (in the offline-data export format, so `kusto table --import-offline-data <backup>` can restore it).
+2. Notes are merged into `notes.json` without duplicating notes that are already there, and the migration is recorded in the file.
+3. The notes are removed from the schema-cache entries, and kusto prints `kusto: Moved N table notes to <path>. A backup was saved to <backup path>.` once.
+
+Limitations:
+
+- Only the currently configured schema-cache directory (`KUSTO_SCHEMA_CACHE_PATH` / `schemaCache.path` / the default) is migrated. If you changed the cache path earlier, import an older export with `kusto table --import-offline-data`.
+- After migrating, older kusto versions no longer see your notes. Restore them from the backup file if you downgrade.
 
 ## Example: PowerShell
 
@@ -42,11 +64,11 @@ kusto table notes StormEvents --cluster help --database Samples --add "Use this 
 # Force a live refresh of the schema/docstrings and overwrite the cached copy
 kusto table show StormEvents --cluster help --database Samples --refresh-offline-data
 
-# Export/import offline data as JSON
+# Export/import offline data and notes as JSON
 kusto table --export-offline-data .\offline-table-data.json
 kusto table --import-offline-data .\offline-table-data.json
 
-# Purge or clear offline data
+# Purge or clear cached schema data (notes are kept)
 kusto table --purge-offline-data --force
 kusto table StormEvents --cluster help --database Samples --clear-offline-data --force
 ```
@@ -81,6 +103,10 @@ kusto table StormEvents --cluster help --database Samples --clear-offline-data -
 ## Notes on destructive operations
 
 - `table notes --clear` prompts before clearing all notes unless `--force` is supplied.
-- `table <table> --clear-offline-data` prompts before removing cached schema data and notes for that table unless `--force` is supplied.
-- `table --clear-offline-data` prompts before removing all offline table data unless `--force` is supplied.
-- `table --purge-offline-data` prompts before verifying cached tables against live clusters/databases unless `--force` is supplied.
+- `table <table> --clear-offline-data` prompts before removing cached schema data for that table unless `--force` is supplied. Notes for the table are kept.
+- `table --clear-offline-data` prompts before removing all cached schema data unless `--force` is supplied. Notes are kept.
+- `table --purge-offline-data` prompts before verifying cached tables against live clusters/databases unless `--force` is supplied. It removes cached schema for tables that no longer exist but doesn't remove notes.
+
+## Export format
+
+`table --export-offline-data` writes format version 2: `{ "formatVersion": 2, "entries": [ ...schema-only cache entries... ], "notes": { ...notes document... } }`. `table --import-offline-data` accepts version 2 and version 1 files (earlier exports and migration backups, where notes are embedded in each entry's `tableNotes`). Imported notes are merged into `notes.json`, skipping notes that already exist in the same scope.

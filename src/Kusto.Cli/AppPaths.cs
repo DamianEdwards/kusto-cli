@@ -25,6 +25,19 @@ internal static class AppPaths
             ".kusto");
     }
 
+    public const string NotesPathEnvVar = "KUSTO_NOTES_PATH";
+
+    public static string GetNotesPath()
+    {
+        var configuredPath = Environment.GetEnvironmentVariable(NotesPathEnvVar);
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return Path.GetFullPath(ExpandUserProfile(configuredPath));
+        }
+
+        return Path.Combine(GetAppHomeDirectory(), "notes.json");
+    }
+
     public static string GetUpdateStatePath()
         => Path.Combine(GetAppHomeDirectory(), "update-state.json");
 

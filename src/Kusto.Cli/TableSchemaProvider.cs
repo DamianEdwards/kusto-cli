@@ -5,12 +5,14 @@ namespace Kusto.Cli;
 public sealed class TableSchemaProvider(
     IKustoService kustoService,
     OfflineTableDataStore offlineTableDataStore,
+    INotesStore notesStore,
     SchemaCacheSettingsResolver settingsResolver,
     ILogger<TableSchemaProvider> logger,
     TimeProvider? timeProvider = null) : ITableSchemaProvider
 {
     private readonly IKustoService _kustoService = kustoService;
     private readonly OfflineTableDataStore _offlineTableDataStore = offlineTableDataStore;
+    private readonly INotesStore _notesStore = notesStore;
     private readonly SchemaCacheSettingsResolver _settingsResolver = settingsResolver;
     private readonly ILogger<TableSchemaProvider> _logger = logger;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -25,6 +27,10 @@ public sealed class TableSchemaProvider(
     {
         var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(cluster.Url);
         var settings = _settingsResolver.Resolve(config, normalizedClusterUrl, database);
+
+        // Read notes before any cache write so legacy notes in the cache entry are migrated first.
+        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+        var tableNotes = GetTableNotes(notesDocument, normalizedClusterUrl, database, tableName);
         var existingEntry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database, cancellationToken);
 
         DatabaseSchemaCacheEntry? schemaEntry = existingEntry;
@@ -65,14 +71,14 @@ public sealed class TableSchemaProvider(
 
         try
         {
-            return DatabaseSchemaJson.BuildTableSchemaDetails(schemaJson, database, tableName, GetTableNotes(schemaEntry ?? existingEntry, tableName));
+            return DatabaseSchemaJson.BuildTableSchemaDetails(schemaJson, database, tableName, tableNotes);
         }
         catch (UserFacingException ex) when (!refreshOfflineData && settings.Enabled && HasSchema(existingEntry))
         {
             _logger.LogDebug(ex, "Refreshing cached schema for {ClusterUrl}/{Database} after a cache lookup miss.", normalizedClusterUrl, database);
             schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
             await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken);
-            return DatabaseSchemaJson.BuildTableSchemaDetails(schemaEntry.SchemaJson, database, tableName, GetTableNotes(schemaEntry, tableName));
+            return DatabaseSchemaJson.BuildTableSchemaDetails(schemaEntry.SchemaJson, database, tableName, tableNotes);
         }
     }
 
@@ -106,7 +112,7 @@ public sealed class TableSchemaProvider(
         CancellationToken cancellationToken)
     {
         var schemaJson = await FetchDatabaseSchemaJsonAsync(cluster, database, cancellationToken);
-        return CreateCacheEntry(clusterUrl, database, schemaJson, existingEntry?.TableNotes);
+        return CreateCacheEntry(clusterUrl, database, schemaJson);
     }
 
     private async Task<DatabaseSchemaCacheEntry?> TryFetchDatabaseSchemaIfUpdatedAsync(
@@ -131,8 +137,7 @@ public sealed class TableSchemaProvider(
         return CreateCacheEntry(
             clusterUrl,
             database,
-            DatabaseSchemaJson.ExtractSchemaJson(result),
-            existingEntry.TableNotes);
+            DatabaseSchemaJson.ExtractSchemaJson(result));
     }
 
     private async Task<string> FetchDatabaseSchemaJsonAsync(
@@ -153,8 +158,7 @@ public sealed class TableSchemaProvider(
     private DatabaseSchemaCacheEntry CreateCacheEntry(
         string clusterUrl,
         string database,
-        string schemaJson,
-        Dictionary<string, List<string>>? tableNotes)
+        string schemaJson)
     {
         return new DatabaseSchemaCacheEntry
         {
@@ -163,8 +167,7 @@ public sealed class TableSchemaProvider(
             DatabaseName = database,
             CachedAtUtc = _timeProvider.GetUtcNow(),
             SchemaVersion = DatabaseSchemaJson.ExtractDatabaseSchemaVersion(schemaJson, database),
-            SchemaJson = schemaJson,
-            TableNotes = CloneNotes(tableNotes)
+            SchemaJson = schemaJson
         };
     }
 
@@ -180,14 +183,10 @@ public sealed class TableSchemaProvider(
         return $".show database ['{escapedDatabase}'] schema if_later_than \"{escapedSchemaVersion}\" as json";
     }
 
-    private IReadOnlyList<string>? GetTableNotes(DatabaseSchemaCacheEntry? cacheEntry, string tableName)
+    private static IReadOnlyList<string>? GetTableNotes(NotesDocument notesDocument, string clusterUrl, string database, string tableName)
     {
-        if (cacheEntry?.TableNotes is null || !cacheEntry.TableNotes.TryGetValue(tableName, out var notes) || notes.Count == 0)
-        {
-            return null;
-        }
-
-        return notes;
+        var notes = notesDocument.GetNotes(NoteScope.ForTable(clusterUrl, database, tableName));
+        return notes.Count == 0 ? null : [.. notes.Select(note => note.Text)];
     }
 
     private bool IsExpired(DatabaseSchemaCacheEntry cacheEntry, TimeSpan ttl)
@@ -211,21 +210,5 @@ public sealed class TableSchemaProvider(
             _logger.LogDebug(ex, "Ignoring unreadable cached schema for {ClusterUrl}/{Database}.", cacheEntry.ClusterUrl, cacheEntry.DatabaseName);
             return false;
         }
-    }
-
-    private static Dictionary<string, List<string>> CloneNotes(Dictionary<string, List<string>>? tableNotes)
-    {
-        var clone = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (tableNotes is null)
-        {
-            return clone;
-        }
-
-        foreach (var pair in tableNotes)
-        {
-            clone[pair.Key] = [.. pair.Value];
-        }
-
-        return clone;
     }
 }

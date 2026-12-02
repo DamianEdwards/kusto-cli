@@ -583,12 +583,12 @@ public static class CommandFactory
         var importOfflineDataOption = CreateOfflineDataFileOption("--import-offline-data", "Import offline table data from a JSON file.");
         var purgeOfflineDataOption = new Option<bool>("--purge-offline-data")
         {
-            Description = "Purge offline data for tables that no longer exist. Alias: -p."
+            Description = "Purge cached schema data for tables that no longer exist. Saved notes are kept. Alias: -p."
         };
         purgeOfflineDataOption.Aliases.Add("-p");
         var clearOfflineDataOption = new Option<bool>("--clear-offline-data")
         {
-            Description = "Clear offline data for one table or all tables. Alias: -c."
+            Description = "Clear cached schema data for one table or all tables. Saved notes are kept. Alias: -c."
         };
         clearOfflineDataOption.Aliases.Add("-c");
         var rootForceOption = CreateForceOption("Skip the confirmation prompt for destructive offline-data operations.");
