@@ -324,8 +324,9 @@ Sections, in priority order:
 3. **Clusters**: URL, default database, authentication mode when not default, and note count (including its databases and tables).
 4. **Databases**: every database known from default-database mappings, the schema cache, or notes, with cached table count and date, note count, and the tables that have notes. Tables aren't otherwise listed.
 5. **Focused notes**: with `--cluster`/`--database`, that cluster's and database's notes in full and its table notes as summaries.
-6. **Notes index**: one-line summaries of the remaining notes, most relevant to the focus first.
-7. **Next steps**: copy-pasteable `notes show`, `table show`, and `notes add` commands.
+6. **KQL snippets**: name, ref, and first line of each [saved KQL snippet](#saved-kql-snippets), most relevant to the focus first.
+7. **Notes index**: one-line summaries of the remaining notes, most relevant to the focus first.
+8. **Next steps**: copy-pasteable `notes show`, `table show`, `query --use` (when snippets exist), and `notes add` commands.
 
 - `--max-chars` (default 4,000, minimum 1,000) caps the rendered output of the chosen `--format`. Sections fill greedily in priority order; whenever anything is dropped or shortened, a footer says how much was left out. JSON output has `truncated` and `omitted` counts instead.
 - `--cluster`/`--database` focus the output: the focused cluster and databases are listed first and their notes are shown in more detail, but nothing else is hidden. `--database` without `--cluster` matches that database on every cluster. Your configured defaults are reported but never used as the focus.
@@ -353,6 +354,29 @@ A ref is `<cluster>[/<database>[/<table>]]#<n>`, where `<cluster>` is the saved 
 
 `table notes` still works as a table-scoped alias for older scripts.
 
+### Saved KQL snippets
+
+A snippet is a named note of kind `kql` holding reusable KQL, typically `let` statements (functions, unions that hoist properties) you'd otherwise paste at the top of every query. Snippets use the same scopes, store, and `notes` commands as other notes.
+
+```powershell
+# Save from inline text, stdin ('-'), or --file. Names are KQL identifiers, unique within a scope.
+kusto notes add --kql --name stormStates --cluster help --database Samples "let stormStates = StormEvents | distinct State;"
+Get-Content .\aspire-cli-events.kql | kusto notes add --kql --name aspireCliEvents --database AllProducts -
+kusto notes add --kql --name aspireCliEvents --database AllProducts --file .\aspire-cli-events.kql
+
+# Prepend one or more snippets (comma-separated or repeated) to inline, --file, or stdin queries
+kusto query --use stormStates "stormStates | take 5" --cluster help --database Samples
+kusto query --use stormStates,bigStorms --file .\queries\report.kql
+
+# List snippets only
+kusto notes list --kql
+```
+
+- Snippet text must parse as statements a query can follow: each `let` ends with `;`. It's checked when saved or updated.
+- `query --use` resolves each name from the query's cluster and database with inheritance; the nearest scope wins (table, database, cluster, then global). A table snippet applies when only one table in the database defines that name, or when exactly one of the tables that define it appears in the query. Unknown names fail before anything is sent.
+- `notes list` shows snippets as `[kql <name>] <first line>` (JSON adds `kind` and `name`), and `kusto context` lists them in their own section.
+- If you have permission to create [stored functions](https://learn.microsoft.com/kusto/management/functions) in the database, prefer them: they're shared with everyone who queries it. Snippets are for when you can't create functions, or want reusable KQL that stays on your machine.
+
 ## Using kusto with AI agents
 
 `kusto` is designed to be driven by AI coding agents (GitHub Copilot, Claude Code, Cursor, Codex, Gemini CLI, and others) as well as people. `kusto --help` and `kusto examples` include a short agent workflow:
@@ -361,7 +385,7 @@ A ref is `<cluster>[/<database>[/<table>]]#<n>`, where `<cluster>` is the saved 
 2. `kusto notes show --cluster <c> --database <d> --table <t>` — full text of the notes that apply, including global, cluster, and database notes.
 3. `kusto table show <t>` — schema, plus that table's notes.
 4. `kusto query "<kql>" --format json` — run the query.
-5. `kusto notes add ...` — only after asking the user, save durable facts they shared (which tables to use, key columns, filters, gotchas) at the narrowest [scope](#saved-notes) that fits: `--global` for everything, `--cluster`, `--database`, or `--table`.
+5. `kusto notes add ...` — only after asking the user, save durable facts they shared (which tables to use, key columns, filters, gotchas) at the narrowest [scope](#saved-notes) that fits: `--global` for everything, `--cluster`, `--database`, or `--table`. Reusable KQL preambles the user keeps pasting can be saved (again, after asking) as [snippets](#saved-kql-snippets) with `--kql --name <name>` and reused with `kusto query --use <name>`.
 
 ### Hints for agents and people
 
@@ -409,15 +433,15 @@ These options are available on all commands:
 | `table list` | List tables in a database. | none | `--cluster`, `--database`, `--filter`, `--take`, global options |
 | `table show <table>` | Show table details, column schema, docstrings, and stored notes. | `table` | `--cluster`, `--database`, `--refresh-offline-data`, global options |
 | `table notes [<table>]` | Table-scoped notes (compatibility alias for `notes`). | optional `table` | `--cluster`, `--database`, `--add`, `--id`, `--delete`, `--clear`, `--force`, global options |
-| `notes list` | Bounded index of saved notes. Alias: `ls`. | none | `--cluster`, `--database`, `--table`, `--global`, `--search`, `--take`, `--exact-scope`, `--full`, global options |
+| `notes list` | Bounded index of saved notes. Alias: `ls`. | none | `--cluster`, `--database`, `--table`, `--global`, `--search`, `--take`, `--exact-scope`, `--full`, `--kql`, global options |
 | `notes show [<ref>]` | Full text of one note, or of a scope including inherited notes. | optional `ref` | `--cluster`, `--database`, `--table`, `--global`, `--id`, `--no-inherited`, global options |
-| `notes add <text\|->` | Save a note to an explicit scope. | `text` | `--cluster`, `--database`, `--table`, `--global`, global options |
+| `notes add [<text\|->]` | Save a note or named KQL snippet to an explicit scope. | optional `text` | `--file`, `--kql`, `--name`, `--cluster`, `--database`, `--table`, `--global`, global options |
 | `notes update <ref> <text\|->` | Replace a note's text. Alias: `edit`. | `ref`, `text` | global options |
 | `notes delete <ref>` | Delete one note. Aliases: `rm`, `remove`. | `ref` | global options |
 | `notes clear` | Clear a scope and everything under it, or every note. | none | `--cluster`, `--database`, `--table`, `--global`, `--all`, `--force`, global options |
 | `notes purge` | Remove notes for databases/tables that no longer exist. | none | `--cluster`, `--database`, `--force`, global options |
 | `notes export <file>` / `notes import <file>` | Export notes to JSON, or merge notes from a notes export, offline-data export, or migration backup. | `file` | global options |
-| `query [<query>]` | Run KQL from inline text, file, or stdin. | optional `query` | `--file`, `--cluster`, `--database`, `--chart`, `--output-chart`, `--output-chart-width`, `--output-chart-height`, `--show-stats`, global options |
+| `query [<query>]` | Run KQL from inline text, file, or stdin. | optional `query` | `--file`, `--cluster`, `--database`, `--use`, `--chart`, `--output-chart`, `--output-chart-width`, `--output-chart-height`, `--show-stats`, global options |
 
 ## Command-specific option details
 
@@ -444,6 +468,9 @@ These options are available on all commands:
 | `--tenant <tenantId>` | `cluster add`, `cluster login` | Entra tenant GUID to authenticate against. Required with `--auth wam`; on `cluster login` it sets/updates the saved tenant. |
 | `--account <user@domain>` | `cluster add`, `cluster login` | Work account UPN that sign-in is bound to. Required with `--auth wam`; on `cluster login` it sets/updates the saved account. |
 | `--file <path>` | `query` | Read query text from file. Append `:<start>-<end>` to read an inclusive 1-based line range. Alias: `-f`. Cannot be combined with inline query argument. |
+| `--use <name[,name]>` | `query` | Prepend saved [KQL snippets](#saved-kql-snippets) resolved from the query's table, database, cluster, then global notes. Repeatable. Unknown names fail before the query is sent. |
+| `--kql`, `--name <name>` | `notes add` | Save a named KQL snippet for `query --use`. `--kql` on `notes list` lists only snippets. |
+| `--file <path>` | `notes add` | Read the note or snippet text from a file. Alias: `-f`. |
 | `--chart` | `query` | Render compatible query results as a chart for `human` or `markdown` output. Not supported with `json` or `csv`. |
 | `--output-chart <path>` | `query` | Write the rendered chart as a PNG to the given path. Works with any `--format`. For `human`/`markdown`/`json` the raw tabular data is suppressed and a chart-written confirmation is emitted on stdout. For `csv` the CSV stream stays on stdout and the chart-written confirmation goes to stderr. Path must end in `.png`. Parent directories are created automatically. |
 | `--output-chart-width <pixels>` | `query` | PNG width in pixels for `--output-chart`. Default: `1200`. Range: 200–8192. Requires `--output-chart`. |
@@ -544,6 +571,9 @@ kusto notes list --search "weather"
 kusto notes show --cluster help --database Samples --table StormEvents
 kusto notes show help/Samples/StormEvents#1
 
+# Save and use a reusable KQL snippet
+kusto notes add --kql --name stormStates --cluster help --database Samples "let stormStates = StormEvents | distinct State;"
+kusto query --use stormStates "stormStates | take 5" --cluster help --database Samples
 # Edit, delete, or clean up notes
 kusto notes update help/Samples/StormEvents#1 "Use StormEvents for US weather samples."
 kusto notes delete help/Samples/StormEvents#1

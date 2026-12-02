@@ -69,12 +69,13 @@ public sealed class ContextManager(
 
         var clusters = BuildClusters(config, notes, cacheEntries, focus);
         var databases = BuildDatabases(config, notes, cacheEntries, focus);
+        var snippets = notes.Where(note => note.Note.IsKqlSnippet).ToList();
         result.Guidance = BuildGuidance(config, notes, clusters, databases, focus);
-        result.NextSteps = BuildNextSteps(config, focus);
+        result.NextSteps = BuildNextSteps(config, focus, snippets.Count > 0 ? snippets.OrderBy(note => focus.Rank(note.Scope)).First().Note.Name : null);
 
         var candidates = new List<Candidate>();
 
-        var globalNotes = notes.Where(note => note.Scope.Kind == NoteScopeKind.Global).ToList();
+        var globalNotes = notes.Where(note => note.Scope.Kind == NoteScopeKind.Global && !note.Note.IsKqlSnippet).ToList();
         result.GlobalNotesSummarized = globalNotes.Sum(note => note.Note.Text.Length) > options.MaxChars / 2;
         foreach (var note in globalNotes)
         {
@@ -92,7 +93,7 @@ public sealed class ContextManager(
         }
 
         var remaining = new List<NotesManager.ScopedNote>();
-        foreach (var note in notes.Where(note => note.Scope.Kind != NoteScopeKind.Global))
+        foreach (var note in notes.Where(note => note.Scope.Kind != NoteScopeKind.Global && !note.Note.IsKqlSnippet))
         {
             if (focus.Contains(note.Scope))
             {
@@ -102,6 +103,20 @@ public sealed class ContextManager(
             {
                 remaining.Add(note);
             }
+        }
+
+        foreach (var snippet in snippets.OrderBy(note => focus.Rank(note.Scope)))
+        {
+            var info = new ContextSnippetInfo
+            {
+                Name = snippet.Note.Name ?? string.Empty,
+                Ref = NoteReferences.TryFormat(config, snippet.Scope, snippet.Id),
+                Scope = snippet.Scope.Kind.ToString().ToLowerInvariant(),
+                Summary = NotesManager.BuildSummary(snippet.Note.Text)
+            };
+            candidates.Add(new Candidate(
+                CandidateKind.Note,
+                [CreateListVariant(result.Snippets, info, info.Name.Length + (info.Ref?.Length ?? 0) + info.Summary.Length, summarized: false)]));
         }
 
         foreach (var note in remaining.OrderBy(note => focus.Rank(note.Scope)))
@@ -445,6 +460,16 @@ public sealed class ContextManager(
             }
         }
 
+        if (result.Snippets.Count > 0)
+        {
+            Heading("KQL snippets (kusto query --use <name>)");
+            foreach (var snippet in result.Snippets)
+            {
+                var location = snippet.Ref ?? snippet.Scope;
+                buffer.AppendLine($"{bullet}{Code(snippet.Name)} ({location}): {SanitizeLine(snippet.Summary, markdown)}");
+            }
+        }
+
         if (result.NotesIndex.Count > 0)
         {
             Heading(result.Focus is null ? "Notes" : "Other notes");
@@ -671,7 +696,7 @@ public sealed class ContextManager(
         return guidance;
     }
 
-    private static List<ContextNextStep> BuildNextSteps(KustoConfig config, Focus focus)
+    private static List<ContextNextStep> BuildNextSteps(KustoConfig config, Focus focus, string? snippetName)
     {
         var defaultClusterUrl = string.IsNullOrWhiteSpace(config.DefaultClusterUrl) ? null : ClusterUtilities.NormalizeClusterUrl(config.DefaultClusterUrl);
         var clusterUrl = focus.ClusterUrl ?? defaultClusterUrl;
@@ -695,6 +720,15 @@ public sealed class ContextManager(
             Command = $"kusto table show <table> --cluster {cluster} --database {database}",
             Description = "Table schema and notes."
         });
+        if (snippetName is not null)
+        {
+            steps.Add(new ContextNextStep
+            {
+                Command = $"kusto query --use {snippetName} \"{snippetName} | take 10\" --cluster {cluster} --database {database}",
+                Description = "Run KQL with a saved snippet prepended."
+            });
+        }
+
         steps.Add(new ContextNextStep
         {
             Command = $"kusto notes add --cluster {cluster} --database {database} \"<fact>\"",

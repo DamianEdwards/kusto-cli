@@ -30,6 +30,10 @@ public sealed class ContextResult
     public List<ContextClusterInfo> Clusters { get; set; } = [];
     public List<ContextDatabaseInfo> Databases { get; set; } = [];
     public List<NoteListItem> FocusedNotes { get; set; } = [];
+
+    /// <summary>Saved KQL snippets (names and summaries) for <c>kusto query --use</c>.</summary>
+    public List<ContextSnippetInfo> Snippets { get; set; } = [];
+
     public List<NoteListItem> NotesIndex { get; set; } = [];
     public List<string> Guidance { get; set; } = [];
     public List<ContextNextStep> NextSteps { get; set; } = [];
@@ -97,6 +101,17 @@ public sealed class ContextTableNotesInfo
 {
     public string Table { get; init; } = string.Empty;
     public int Notes { get; init; }
+}
+
+public sealed class ContextSnippetInfo
+{
+    public string Name { get; init; } = string.Empty;
+    public string? Ref { get; init; }
+
+    /// <summary>Scope kind: global, cluster, database, or table.</summary>
+    public string Scope { get; init; } = "global";
+
+    public string Summary { get; init; } = string.Empty;
 }
 
 public sealed class ContextNextStep

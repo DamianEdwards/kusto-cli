@@ -4,7 +4,7 @@ namespace Kusto.Cli;
 
 internal static class QueryValidator
 {
-    public static void Validate(string query)
+    public static void Validate(string query, string errorPrefix = "The query is invalid", string? errorSuffix = null)
     {
         if (string.IsNullOrWhiteSpace(query))
         {
@@ -29,7 +29,7 @@ internal static class QueryValidator
             ? FormatLocation(query, primaryError.Start)
             : string.Empty;
 
-        throw new UserFacingException($"The query is invalid{locationSuffix}: {primaryError.Message}{additionalErrorsSuffix}");
+        throw new UserFacingException($"{errorPrefix}{locationSuffix}: {primaryError.Message}{additionalErrorsSuffix}{errorSuffix}");
     }
 
     private static string FormatLocation(string query, int start)

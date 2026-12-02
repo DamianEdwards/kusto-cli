@@ -182,9 +182,10 @@ internal static class NoteHints
     {
         var label = FormatDatabaseLabel(config, databaseScope);
         var command = $"kusto notes add --cluster {NotesManager.QuoteArgument(NoteReferences.GetClusterLabel(config, databaseScope.ClusterUrl!))} --database {NotesManager.QuoteArgument(databaseScope.Database!)} \"...\" (or --table <name>)";
+        const string snippetTip = " Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.";
         var text = isAgent
-            ? $"No saved notes for {label}. {AgentPrefix}if the user gave you durable facts (which tables to use, key columns, filters, gotchas), ask the user whether to save them for future sessions: {command}"
-            : $"No saved notes for {label}. Save useful facts for next time: {command}";
+            ? $"No saved notes for {label}. {AgentPrefix}if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: {command}.{snippetTip}"
+            : $"No saved notes for {label}. Save useful facts for next time: {command}.{snippetTip}";
         return new CliHint(HintIds.SaveNotes, BuildScopeKey(databaseScope, []), text, HintIds.SaveNotesThrottle);
     }
 
