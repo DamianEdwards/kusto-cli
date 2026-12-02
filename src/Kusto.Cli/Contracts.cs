@@ -44,6 +44,19 @@ public interface IKustoService
         string query,
         bool includeStatistics,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Runs a query with an optional <paramref name="timeout"/> that sets Kusto's <c>servertimeout</c> request
+    /// property and how long the client waits.
+    /// </summary>
+    Task<QueryExecutionResult> ExecuteQueryAsync(
+        ResolvedCluster cluster,
+        string database,
+        string query,
+        bool includeStatistics,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
+        => ExecuteQueryAsync(cluster, database, query, includeStatistics, cancellationToken);
 }
 
 public interface IOutputFormatter
@@ -140,7 +153,13 @@ public interface INotesManager
 
     /// <summary>Saves a named KQL snippet for <c>kusto query --use</c>. Names are unique within a scope.</summary>
     Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, CancellationToken cancellationToken);
+
+    /// <summary>Saves a named KQL snippet with an optional one-line <paramref name="description"/> of what it produces.</summary>
+    Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, string? description, CancellationToken cancellationToken);
     Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string text, CancellationToken cancellationToken);
+
+    /// <summary>Replaces a note's text and/or, for KQL snippets, its description. Null leaves the value unchanged.</summary>
+    Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string? text, string? description, CancellationToken cancellationToken);
     Task<CliOutput> DeleteAsync(KustoConfig config, NoteReference reference, CancellationToken cancellationToken);
 
     /// <summary>Clears notes in <paramref name="scope"/> and its descendants, or every note when <paramref name="scope"/> is null.</summary>

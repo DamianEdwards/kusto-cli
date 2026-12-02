@@ -34,6 +34,7 @@ public sealed class NotesManager(
     public const int MaxNoteLength = 16_000;
 
     private const int MaxPurgeItemsInPrompt = 20;
+    private const int MaxSnippetCommandsInListFooter = 5;
 
     private readonly INotesStore _notesStore = notesStore;
     private readonly IKustoService _kustoService = kustoService;
@@ -94,24 +95,50 @@ public sealed class NotesManager(
         {
             var refText = item.Ref ?? $"#{item.Id.ToString(CultureInfo.InvariantCulture)}";
             var updated = item.UpdatedAtUtc?.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            rows.Add(options.Full
-                ? [refText, DescribeScopeColumn(config, item), WithKindLabel(item, item.Text, multiline: true), updated]
-                : [refText, DescribeScopeColumn(config, item), WithKindLabel(item, item.Summary, multiline: false), item.Chars.ToString(CultureInfo.InvariantCulture), updated]);
+            rows.Add([refText, DescribeScopeColumn(config, item), WithKindLabel(item, item.Summary), item.Chars.ToString(CultureInfo.InvariantCulture), updated]);
         }
 
-        var table = options.Full
-            ? new TabularData(["Ref", "Scope", "Note", "Updated"], rows)
-            : new TabularData(["Ref", "Scope", "Summary", "Chars", "Updated"], rows);
+        var footer = truncated
+            ? $"Showing {items.Count.ToString(CultureInfo.InvariantCulture)} of {matches.Count.ToString(CultureInfo.InvariantCulture)} notes. Narrow with --cluster/--database/--table/--search, or use 'kusto notes show <ref>' for full text."
+            : null;
+        var seen = GetFullyReturnedScopes(document, returned);
+        if (options.Full)
+        {
+            return new CliOutput
+            {
+                Message = RenderNotesText(config, items),
+                Footer = footer,
+                JsonPayload = CliJsonPayload.Create(payload, KustoJsonSerializerContext.Default.NotesListResult),
+                NoteScopesSeen = seen
+            };
+        }
+
+        var snippetCommands = items
+            .Where(item => item.UseCommand is not null)
+            .Take(MaxSnippetCommandsInListFooter)
+            .Select(item => $"Run {item.Name}: {item.UseCommand}")
+            .ToList();
+        if (snippetCommands.Count > 0)
+        {
+            footer = string.Join(Environment.NewLine, footer is null ? snippetCommands : [.. snippetCommands, footer]);
+        }
 
         return new CliOutput
         {
-            Table = table,
-            Footer = truncated
-                ? $"Showing {items.Count.ToString(CultureInfo.InvariantCulture)} of {matches.Count.ToString(CultureInfo.InvariantCulture)} notes. Narrow with --cluster/--database/--table/--search, or use 'kusto notes show <ref>' for full text."
-                : null,
-            JsonPayload = CliJsonPayload.Create(payload, KustoJsonSerializerContext.Default.NotesListResult)
+            Table = new TabularData(["Ref", "Scope", "Summary", "Chars", "Updated"], rows),
+            Footer = footer,
+            JsonPayload = CliJsonPayload.Create(payload, KustoJsonSerializerContext.Default.NotesListResult),
+            NoteScopesSeen = seen
         };
     }
+
+    /// <summary>Scopes for which every saved note is among <paramref name="returned"/>.</summary>
+    private static List<NoteScope> GetFullyReturnedScopes(NotesDocument document, IEnumerable<ScopedNote> returned)
+        => returned
+            .GroupBy(item => item.Scope)
+            .Where(group => group.Count() == document.GetNotes(group.Key).Count)
+            .Select(group => group.Key)
+            .ToList();
 
     public async Task<CliOutput> ShowAsync(
         KustoConfig config,
@@ -150,6 +177,7 @@ public sealed class NotesManager(
         };
         var jsonPayload = CliJsonPayload.Create(payload, KustoJsonSerializerContext.Default.NotesShowResult);
 
+        IReadOnlyList<NoteScope> seen = noteId is null ? (includeInherited ? GetScopeChain(scope) : [scope]) : [];
         if (notes.Count == 0)
         {
             return new CliOutput
@@ -157,18 +185,16 @@ public sealed class NotesManager(
                 Message = includeInherited && scope.Kind != NoteScopeKind.Global
                     ? $"No notes found for {scopeDescription} or its parent scopes."
                     : $"No notes found for {scopeDescription}.",
-                JsonPayload = jsonPayload
+                JsonPayload = jsonPayload,
+                NoteScopesSeen = seen
             };
         }
 
-        var rows = payload.Notes
-            .Select(item => (IReadOnlyList<string?>)[item.Ref ?? $"#{item.Id.ToString(CultureInfo.InvariantCulture)}", DescribeScopeColumn(config, item), WithKindLabel(item, item.Text, multiline: true)])
-            .ToList();
-
         return new CliOutput
         {
-            Table = new TabularData(["Ref", "Scope", "Note"], rows),
-            JsonPayload = jsonPayload
+            Message = RenderNotesText(config, payload.Notes),
+            JsonPayload = jsonPayload,
+            NoteScopesSeen = seen
         };
     }
 
@@ -192,20 +218,26 @@ public sealed class NotesManager(
         return new CliOutput
         {
             Message = $"Saved note {noteRef ?? id.ToString(CultureInfo.InvariantCulture)} to {scope}.",
-            JsonPayload = BuildMutationPayload(config, scope, id, new NoteEntry { Text = normalizedText, CreatedAtUtc = now, UpdatedAtUtc = now })
+            JsonPayload = BuildMutationPayload(config, scope, id, new NoteEntry { Text = normalizedText, CreatedAtUtc = now, UpdatedAtUtc = now }),
+            NoteScopesSeen = [scope]
         };
     }
 
-    public async Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, CancellationToken cancellationToken)
+    public Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, CancellationToken cancellationToken)
+        => AddSnippetAsync(config, scope, name, text, null, cancellationToken);
+
+    public async Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, string? description, CancellationToken cancellationToken)
     {
         var snippetName = KqlSnippets.ValidateName(name);
         var normalizedText = ValidateNoteText(text);
+        var normalizedDescription = KqlSnippets.ValidateDescription(description);
         KqlSnippets.ValidateText(normalizedText);
         var now = _timeProvider.GetUtcNow();
         var note = new NoteEntry
         {
             Name = snippetName,
             Kind = NoteKinds.Kql,
+            Description = normalizedDescription,
             Text = normalizedText,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
@@ -226,32 +258,68 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, scope, id);
+        var refText = noteRef ?? id.ToString(CultureInfo.InvariantCulture);
+        var lines = new List<string>
+        {
+            $"Saved KQL snippet '{snippetName}' as {refText} to {scope}.",
+            $"Use it: {KqlSnippets.BuildUseCommand(config, scope, snippetName)}"
+        };
+        if (KqlSnippets.GetDescription(note) is null)
+        {
+            lines.Add($"Describe what it produces: kusto notes update {refText} --description \"...\" (or start the snippet with a // comment).");
+        }
+
+        lines.Add($"Tip: also save a database note saying when to use it, so the next session does: {BuildSnippetNoteCommand(config, scope, snippetName)}");
         return new CliOutput
         {
-            Message = $"Saved KQL snippet '{snippetName}' as {noteRef ?? id.ToString(CultureInfo.InvariantCulture)} to {scope}. Use it with: kusto query --use {snippetName} \"...\"",
-            JsonPayload = BuildMutationPayload(config, scope, id, note)
+            Message = string.Join(Environment.NewLine, lines),
+            JsonPayload = BuildMutationPayload(config, scope, id, note),
+            NoteScopesSeen = [scope]
         };
     }
 
-    public async Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string text, CancellationToken cancellationToken)
+    private static string BuildSnippetNoteCommand(KustoConfig config, NoteScope scope, string snippetName)
+    {
+        var cluster = scope.ClusterUrl is null ? "<cluster>" : QuoteArgument(NoteReferences.GetClusterLabel(config, scope.ClusterUrl));
+        var database = scope.Database is null ? "<database>" : QuoteArgument(scope.Database);
+        return $"kusto notes add --cluster {cluster} --database {database} \"Base queries about <topic> on the {snippetName} snippet (kusto query --use {snippetName}).\"";
+    }
+
+    public Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string text, CancellationToken cancellationToken)
+        => UpdateAsync(config, reference, text, null, cancellationToken);
+
+    public async Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string? text, string? description, CancellationToken cancellationToken)
     {
         EnsurePositiveId(reference.Id);
-        var normalizedText = ValidateNoteText(text);
+        if (text is null && description is null)
+        {
+            throw new UserFacingException("Provide replacement note text, --description, or both.");
+        }
+
+        var normalizedText = text is null ? null : ValidateNoteText(text);
+        var normalizedDescription = KqlSnippets.ValidateDescription(description);
         var now = _timeProvider.GetUtcNow();
         var updated = await _notesStore.UpdateAsync(config, document =>
         {
             var note = FindNote(config, document, reference);
-            if (note.IsKqlSnippet)
+            if (normalizedDescription is not null && !note.IsKqlSnippet)
+            {
+                throw new UserFacingException("--description only applies to KQL snippets. Put the description in the note text instead.");
+            }
+
+            if (note.IsKqlSnippet && normalizedText is not null)
             {
                 KqlSnippets.ValidateText(normalizedText);
             }
 
-            note.Text = normalizedText;
+            note.Text = normalizedText ?? note.Text;
+            note.Description = normalizedDescription ?? note.Description;
             note.UpdatedAtUtc = now;
             return new NoteEntry
             {
                 Name = note.Name,
                 Kind = note.Kind,
+                Description = note.Description,
                 Text = note.Text,
                 CreatedAtUtc = note.CreatedAtUtc,
                 UpdatedAtUtc = note.UpdatedAtUtc
@@ -262,7 +330,8 @@ public sealed class NotesManager(
         return new CliOutput
         {
             Message = $"Updated note {noteRef ?? reference.Id.ToString(CultureInfo.InvariantCulture)} in {reference.Scope}.",
-            JsonPayload = BuildMutationPayload(config, reference.Scope, reference.Id, updated)
+            JsonPayload = BuildMutationPayload(config, reference.Scope, reference.Id, updated),
+            NoteScopesSeen = [reference.Scope]
         };
     }
 
@@ -906,6 +975,7 @@ public sealed class NotesManager(
 
     internal static NoteListItem ToListItem(KustoConfig config, ScopedNote item, bool includeText)
     {
+        var description = item.Note.IsKqlSnippet ? KqlSnippets.GetDescription(item.Note) : null;
         return new NoteListItem
         {
             Ref = NoteReferences.TryFormat(config, item.Scope, item.Id),
@@ -913,12 +983,51 @@ public sealed class NotesManager(
             Id = item.Id,
             Kind = item.Note.EffectiveKind,
             Name = item.Note.IsKqlSnippet ? item.Note.Name : null,
-            Summary = BuildSummary(item.Note.Text),
+            Description = description,
+            UseCommand = item.Note.IsKqlSnippet && !string.IsNullOrWhiteSpace(item.Note.Name)
+                ? KqlSnippets.BuildUseCommand(config, item.Scope, item.Note.Name)
+                : null,
+            Summary = BuildSummary(description ?? item.Note.Text),
             Text = includeText ? item.Note.Text : null,
             Chars = item.Note.Text.Length,
             CreatedAtUtc = item.Note.CreatedAtUtc,
             UpdatedAtUtc = item.Note.UpdatedAtUtc
         };
+    }
+
+    /// <summary>
+    /// Renders notes for human and markdown output as a header line per note followed by its raw text, so
+    /// long notes and snippets aren't padded into table cells.
+    /// </summary>
+    internal static string RenderNotesText(KustoConfig config, IEnumerable<NoteListItem> items)
+    {
+        var buffer = new StringBuilder();
+        foreach (var item in items)
+        {
+            if (buffer.Length > 0)
+            {
+                buffer.AppendLine();
+            }
+
+            var label = item.Ref ?? $"{NoteReferences.DescribeScope(config, NoteScope.Create(item.Scope.ClusterUrl, item.Scope.Database, item.Scope.Table))} #{item.Id.ToString(CultureInfo.InvariantCulture)}";
+            var kind = string.Equals(item.Kind, NoteKinds.Kql, StringComparison.Ordinal)
+                ? $"{item.Scope.Kind} kql snippet{(item.Name is null ? string.Empty : " " + item.Name)}"
+                : $"{item.Scope.Kind} note";
+            buffer.AppendLine($"--- {label} ({kind}) ---");
+            if (item.Description is not null)
+            {
+                buffer.AppendLine($"Description: {item.Description}");
+            }
+
+            if (item.UseCommand is not null)
+            {
+                buffer.AppendLine($"Run: {item.UseCommand}");
+            }
+
+            buffer.AppendLine((item.Text ?? item.Summary).ReplaceLineEndings().TrimEnd());
+        }
+
+        return buffer.ToString().TrimEnd();
     }
 
     internal static NoteScopeInfo ToScopeInfo(KustoConfig config, NoteScope scope)
@@ -947,16 +1056,10 @@ public sealed class NotesManager(
     internal static string FormatKindLabel(string? name)
         => string.IsNullOrWhiteSpace(name) ? $"[{NoteKinds.Kql}]" : $"[{NoteKinds.Kql} {name}]";
 
-    private static string? WithKindLabel(NoteListItem item, string? value, bool multiline)
-    {
-        if (!string.Equals(item.Kind, NoteKinds.Kql, StringComparison.Ordinal))
-        {
-            return value;
-        }
-
-        var label = FormatKindLabel(item.Name);
-        return multiline ? label + Environment.NewLine + value : $"{label} {value}";
-    }
+    private static string WithKindLabel(NoteListItem item, string value)
+        => string.Equals(item.Kind, NoteKinds.Kql, StringComparison.Ordinal)
+            ? $"{FormatKindLabel(item.Name)} {value}"
+            : value;
 
     internal static string QuoteArgument(string value)
     {

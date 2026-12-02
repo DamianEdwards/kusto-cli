@@ -42,6 +42,13 @@ public sealed class CliOutput
     /// </summary>
     [JsonIgnore]
     public CliJsonPayload? JsonPayload { get; init; }
+
+    /// <summary>
+    /// Note scopes whose notes this command printed in full or wrote. Recorded in hint state on success so the
+    /// <c>notes-available</c> hint doesn't point at notes the caller has just read or saved.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<NoteScope>? NoteScopesSeen { get; init; }
 }
 
 /// <summary>
@@ -343,7 +350,12 @@ internal sealed class KustoRequestPayload
 
 internal sealed class KustoRequestProperties
 {
+    [JsonPropertyName("Options")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Options { get; set; }
+
     [JsonPropertyName("Parameters")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? Parameters { get; set; }
 }
 

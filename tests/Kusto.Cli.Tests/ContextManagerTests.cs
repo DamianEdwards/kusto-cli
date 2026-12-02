@@ -99,7 +99,7 @@ public sealed class ContextManagerTests : IDisposable
         else
         {
             Assert.Contains($"Output truncated to {maxChars} chars (", rendered, StringComparison.Ordinal);
-            Assert.Contains("kusto notes show --cluster help --database Samples --table <table>", rendered, StringComparison.Ordinal);
+            Assert.Contains("kusto notes show --cluster help --database Database00", rendered, StringComparison.Ordinal);
         }
     }
 
@@ -176,7 +176,8 @@ public sealed class ContextManagerTests : IDisposable
         Assert.Contains("  Database detail", text, StringComparison.Ordinal);
         Assert.Contains("- `help/Samples/StormEvents#1`: Storm summary", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Table detail", text, StringComparison.Ordinal);
-        Assert.Contains("`kusto notes show --cluster help --database samples --table <table>`", text, StringComparison.Ordinal);
+        Assert.Contains("`kusto notes show --cluster help --database samples`", text, StringComparison.Ordinal);
+        Assert.Equal([NoteScope.ForCluster(HelpUrl), NoteScope.ForDatabase(HelpUrl, "Samples")], output.NoteScopesSeen);
     }
 
     [Fact]
@@ -259,8 +260,13 @@ public sealed class ContextManagerTests : IDisposable
         var output = await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Human, default);
         var text = _formatter.Format(output, OutputFormat.Human);
 
-        Assert.Contains("KQL snippets (kusto query --use <name>)" + Environment.NewLine + "  stormStates (help/Samples#2): // Distinct states", text, StringComparison.Ordinal);
-        Assert.Contains("kusto query --use stormStates \"stormStates | take 10\" --cluster help --database Samples", text, StringComparison.Ordinal);
+        Assert.Contains(
+            "KQL snippets (kusto query --use <name>)" + Environment.NewLine +
+            "  stormStates (help/Samples#2): Distinct states" + Environment.NewLine +
+            "    Run: kusto query --use stormStates --cluster https://help.kusto.windows.net --database Samples \"stormStates | take 10\"",
+            text,
+            StringComparison.Ordinal);
+        Assert.Contains("  kusto query --use stormStates --cluster https://help.kusto.windows.net --database Samples \"stormStates | take 10\": Run KQL", text, StringComparison.Ordinal);
         Assert.DoesNotContain("help/Samples#2: ", text, StringComparison.Ordinal);
 
         var json = Deserialize(await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Json, default));
@@ -268,6 +274,42 @@ public sealed class ContextManagerTests : IDisposable
         Assert.Equal("stormStates", snippet.Name);
         Assert.Equal("database", snippet.Scope);
         Assert.DoesNotContain(json.NotesIndex, note => note.Kind == NoteKinds.Kql);
+    }
+
+    [Fact]
+    public async Task BuildAsync_NextStepsTargetTheNotedDatabaseAndPairSnippetsWithTheirOwnScope()
+    {
+        const string unsavedUrl = "https://samples.westus.kusto.windows.net";
+        await AddNoteAsync(NoteScope.ForDatabase(unsavedUrl, "Logs"), "Prefer the Events table.");
+        await _notesStore.UpdateAsync(_config, document => document.AddNoteIfMissing(
+            NoteScope.ForDatabase(OtherUrl, "Zeta"),
+            new NoteEntry { Name = "zetaEvents", Kind = NoteKinds.Kql, Text = "let zetaEvents = Events;" }), default);
+
+        var result = Deserialize(await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Json, default));
+        var commands = result.NextSteps.Select(step => step.Command).ToList();
+
+        // Default help/Samples has no notes, so the noted databases win; the snippet keeps its own scope.
+        Assert.Contains(commands, command => command.StartsWith("kusto notes show --cluster ", StringComparison.Ordinal) && !command.Contains("Samples", StringComparison.Ordinal));
+        Assert.Contains("kusto query --use zetaEvents --cluster https://other.kusto.windows.net --database Zeta \"zetaEvents | take 10\"", commands);
+        Assert.DoesNotContain(commands, command => command.Contains("--use", StringComparison.Ordinal) && command.Contains("Samples", StringComparison.Ordinal));
+
+        // Every printed cluster label resolves for --cluster.
+        foreach (var label in result.Databases.Select(database => database.Cluster))
+        {
+            Assert.NotNull(new KustoConnectionResolver().ResolveCluster(_config, label).Url);
+        }
+    }
+
+    [Fact]
+    public async Task BuildAsync_NextStepsPreferTheDefaultDatabaseWhenItHasNotes()
+    {
+        await AddNoteAsync(NoteScope.ForDatabase(OtherUrl, "Zeta"), "Zeta one");
+        await AddNoteAsync(NoteScope.ForTable(OtherUrl, "Zeta", "T"), "Zeta two");
+        await AddNoteAsync(NoteScope.ForDatabase(HelpUrl, "Samples"), "Samples note");
+
+        var result = Deserialize(await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Json, default));
+
+        Assert.Contains("kusto notes show --cluster help --database Samples", result.NextSteps.Select(step => step.Command));
     }
 
     private ContextManager CreateManager()

@@ -112,6 +112,10 @@ public sealed class ContextSnippetInfo
     public string Scope { get; init; } = "global";
 
     public string Summary { get; init; } = string.Empty;
+
+    /// <summary>A ready-to-run <c>kusto query --use</c> command for the snippet's scope.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Command { get; init; }
 }
 
 public sealed class ContextNextStep

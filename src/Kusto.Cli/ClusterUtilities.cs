@@ -140,6 +140,82 @@ public static class ClusterUtilities
             authentication.Account);
     }
 
+    /// <summary>
+    /// Resolves a user-supplied cluster reference without consulting the default cluster. Accepted, in order:
+    /// a saved cluster name, an absolute http(s) URL, the host of a saved cluster, a bare Kusto host such as
+    /// <c>help.kusto.windows.net</c>, and finally a short name such as <c>help</c> or <c>help.westus</c>, which
+    /// expands to <c>https://help[.westus].kusto.windows.net</c>. Saved clusters keep their authentication;
+    /// anything else uses default authentication.
+    /// </summary>
+    public static ResolvedCluster ResolveClusterReference(KustoConfig config, string clusterReference)
+    {
+        var trimmed = clusterReference?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0)
+        {
+            throw new UserFacingException("A cluster name, URL, or host is required.");
+        }
+
+        var url = TryExpandClusterReference(config, trimmed, out var known)
+            ?? throw new UserFacingException(
+                $"Cluster '{trimmed}' is not a saved cluster name, cluster URL, or host. Pass the full URL (for example --cluster https://help.kusto.windows.net), " +
+                "or save it with 'kusto cluster add <name> <url>'. Run 'kusto cluster list' to see saved clusters.");
+        return new ResolvedCluster(known?.Name, url, known?.Authentication);
+    }
+
+    private static string? TryExpandClusterReference(KustoConfig config, string reference, out KnownCluster? known)
+    {
+        known = FindKnownCluster(config, reference);
+        if (known is not null)
+        {
+            return NormalizeClusterUrl(known.Url);
+        }
+
+        string candidateUrl;
+        if (reference.Contains("://", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(reference, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            {
+                return null;
+            }
+
+            candidateUrl = reference;
+        }
+        else if (reference.Contains('/', StringComparison.Ordinal) || Uri.CheckHostName(reference) != UriHostNameType.Dns)
+        {
+            return null;
+        }
+        else
+        {
+            var byHost = config.Clusters.FirstOrDefault(cluster =>
+                Uri.TryCreate(cluster.Url, UriKind.Absolute, out var clusterUri) &&
+                string.Equals(clusterUri.Host, reference, StringComparison.OrdinalIgnoreCase));
+            if (byHost is not null)
+            {
+                known = byHost;
+                return NormalizeClusterUrl(byHost.Url);
+            }
+
+            candidateUrl = IsBareHost(reference)
+                ? $"https://{reference}"
+                : $"https://{reference}.kusto.windows.net";
+        }
+
+        var normalized = NormalizeClusterUrl(candidateUrl);
+        known = FindKnownCluster(config, normalized);
+        return normalized;
+    }
+
+    /// <summary>
+    /// A dotted name is a full host when it ends with a known Kusto domain, is a known proxy host, or has at least
+    /// two dots (for example <c>adx.contoso.com</c>). Anything shorter, like <c>help</c> or <c>help.westus</c>, is a
+    /// short cluster name under <c>kusto.windows.net</c>.
+    /// </summary>
+    private static bool IsBareHost(string host)
+        => IsProxyHost(host) ||
+           KustoCloudEnvironmentResolver.TryResolve($"https://{host}") is not null ||
+           host.Count(character => character == '.') >= 2;
+
     public static KnownCluster? FindKnownCluster(KustoConfig config, string clusterReference)
     {
         foreach (var cluster in config.Clusters)
@@ -150,7 +226,8 @@ public static class ClusterUtilities
             }
         }
 
-        if (Uri.TryCreate(clusterReference, UriKind.Absolute, out _))
+        if (Uri.TryCreate(clusterReference, UriKind.Absolute, out var referenceUri) &&
+            (referenceUri.Scheme == Uri.UriSchemeHttps || referenceUri.Scheme == Uri.UriSchemeHttp))
         {
             var normalizedReference = NormalizeClusterUrl(clusterReference);
             foreach (var cluster in config.Clusters)

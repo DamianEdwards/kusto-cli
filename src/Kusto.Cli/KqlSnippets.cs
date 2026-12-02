@@ -11,6 +11,104 @@ namespace Kusto.Cli;
 internal static partial class KqlSnippets
 {
     public const int MaxNameLength = 100;
+    public const int MaxDescriptionLength = 300;
+
+    /// <summary>
+    /// Validates an optional snippet description: a single line of at most <see cref="MaxDescriptionLength"/> characters.
+    /// </summary>
+    public static string? ValidateDescription(string? description)
+    {
+        if (description is null)
+        {
+            return null;
+        }
+
+        var normalized = string.Join(' ', description.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (normalized.Length == 0)
+        {
+            throw new UserFacingException("The --description value can't be empty.");
+        }
+
+        if (normalized.Length > MaxDescriptionLength)
+        {
+            throw new UserFacingException(
+                $"Snippet descriptions are limited to {MaxDescriptionLength.ToString(System.Globalization.CultureInfo.InvariantCulture)} characters. Say briefly what the snippet produces and when to use it.");
+        }
+
+        return normalized;
+    }
+
+    /// <summary>
+    /// Returns what a snippet produces: its explicit description, else its leading <c>//</c> comment block
+    /// (joined into one line), else <see langword="null"/>.
+    /// </summary>
+    public static string? GetDescription(NoteEntry note)
+    {
+        if (!string.IsNullOrWhiteSpace(note.Description))
+        {
+            return note.Description.Trim();
+        }
+
+        var comment = new List<string>();
+        foreach (var rawLine in note.Text.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                if (comment.Count == 0)
+                {
+                    continue;
+                }
+
+                break;
+            }
+
+            if (!line.StartsWith("//", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            var content = line.TrimStart('/').Trim();
+            if (content.Length > 0)
+            {
+                comment.Add(content);
+            }
+        }
+
+        return comment.Count == 0 ? null : string.Join(' ', comment);
+    }
+
+    /// <summary>
+    /// Builds a ready-to-run <c>kusto query --use</c> command for a snippet saved on <paramref name="scope"/>, using
+    /// the full cluster URL so it works whether or not the cluster is saved.
+    /// </summary>
+    public static string BuildUseCommand(KustoConfig config, NoteScope scope, string name)
+    {
+        var builder = new StringBuilder("kusto query --use ").Append(name);
+        if (scope.ClusterUrl is not null)
+        {
+            var database = scope.Database ?? GetDefaultDatabase(config, scope.ClusterUrl);
+            builder.Append(" --cluster ").Append(scope.ClusterUrl);
+            builder.Append(" --database ").Append(database is null ? "<database>" : NotesManager.QuoteArgument(database));
+        }
+
+        return builder.Append(" \"").Append(name).Append(" | take 10\"").ToString();
+    }
+
+    private static string? GetDefaultDatabase(KustoConfig config, string clusterUrl)
+    {
+        foreach (var pair in config.DefaultDatabases)
+        {
+            if (!string.IsNullOrWhiteSpace(pair.Value) &&
+                Uri.TryCreate(pair.Key, UriKind.Absolute, out _) &&
+                string.Equals(ClusterUtilities.NormalizeClusterUrl(pair.Key), clusterUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Validates a snippet name: a plain KQL identifier (letters, digits, underscores; not starting with a

@@ -881,6 +881,59 @@ public sealed class KustoHttpServiceTests
             handler.LastRequestUri!.AbsoluteUri);
     }
 
+    [Fact]
+    public async Task ExecuteQueryAsync_WithTimeout_SetsServerTimeoutOption()
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{ "Tables": [ { "TableName": "PrimaryResult", "Columns": [], "Rows": [] } ] }""")
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        await service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, TimeSpan.FromMinutes(10), CancellationToken.None);
+        using (var body = JsonDocument.Parse(handler.LastRequestBody!))
+        {
+            Assert.Equal("00:10:00", body.RootElement.GetProperty("properties").GetProperty("Options").GetProperty("servertimeout").GetString());
+        }
+
+        await service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None);
+        using (var body = JsonDocument.Parse(handler.LastRequestBody!))
+        {
+            Assert.False(body.RootElement.TryGetProperty("properties", out var properties) && properties.ValueKind != JsonValueKind.Null);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_WhenClientTimeoutFires_ReturnsActionableTimeoutError()
+    {
+        using var httpClient = new HttpClient(new HangingHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None));
+
+        Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("time range", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_WhenServerReportsTimeout_AddsTimeoutGuidance()
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.RequestTimeout)
+        {
+            Content = new StringContent("Request timed out after 00:04:00.")
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None));
+
+        Assert.Contains("Request timed out after 00:04:00.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
+    }
+
     internal static async Task<QueryExecutionResult> ExecuteResponseAsync(string responseJson, bool includeStatistics = false)
     {
         var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.OK)
@@ -903,6 +956,15 @@ public sealed class KustoHttpServiceTests
         public Task<string> GetTokenAsync(ResolvedCluster cluster, CancellationToken cancellationToken)
         {
             return Task.FromResult(token);
+        }
+    }
+
+    private sealed class HangingHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("Unreachable.");
         }
     }
 

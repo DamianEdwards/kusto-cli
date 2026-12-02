@@ -34,7 +34,7 @@ Notes are stored in `notes.json` in the kusto home directory (`KUSTO_HOME`, else
 
 The notes file supports global, cluster, database, and table scopes, managed with `kusto notes` (see [Saved notes in the README](../README.md#saved-notes)); `table notes` manages table-scoped notes. Notes are numbered sequentially within each scope in list order, so IDs and refs can shift after a delete.
 
-Several `kusto` processes can update notes at the same time: writes take a short-lived `notes.json.lock` file and replace `notes.json` atomically. If `notes.json` can't be read, kusto doesn't overwrite it; the next notes change moves it to `notes.json.corrupt-<timestamp>` and reports where it went.
+Several `kusto` processes can update notes at the same time: writes take a short-lived `notes.json.lock` file and replace `notes.json` atomically. On Windows the lock file is removed when the write finishes; on macOS and Linux it stays in place (it's empty), because deleting an advisory-lock file while other processes wait on it could let two writers hold "the" lock at once. If `notes.json` can't be read, kusto doesn't overwrite it; the next notes change moves it to `notes.json.corrupt-<timestamp>` and reports where it went.
 
 ### Upgrading from earlier versions
 

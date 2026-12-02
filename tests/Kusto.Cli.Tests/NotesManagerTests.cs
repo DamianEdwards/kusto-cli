@@ -109,8 +109,43 @@ public sealed class NotesManagerTests : IDisposable
         var inherited = await env.Manager.ShowAsync(_config, table, null, includeInherited: true, default);
         var exact = await env.Manager.ShowAsync(_config, table, null, includeInherited: false, default);
 
-        Assert.Equal(["Global", "Database", "Table"], inherited.Table!.Rows.Select(row => row[2]));
-        Assert.Equal(["Table"], exact.Table!.Rows.Select(row => row[2]));
+        Assert.Null(inherited.Table);
+        Assert.Equal(
+            string.Join(Environment.NewLine,
+                "--- global#1 (global note) ---",
+                "Global",
+                "",
+                "--- help/Samples#1 (database note) ---",
+                "Database",
+                "",
+                "--- help/Samples/StormEvents#1 (table note) ---",
+                "Table"),
+            inherited.Message);
+        Assert.Equal(string.Join(Environment.NewLine, "--- help/Samples/StormEvents#1 (table note) ---", "Table"), exact.Message);
+        Assert.Equal([NoteScope.Global, NoteScope.ForCluster(HelpUrl), NoteScope.ForDatabase(HelpUrl, "Samples"), table], inherited.NoteScopesSeen);
+        using var json = JsonDocument.Parse(new OutputFormatter().Format(inherited, OutputFormat.Json));
+        Assert.Equal(["Global", "Database", "Table"], json.RootElement.GetProperty("notes").EnumerateArray().Select(note => note.GetProperty("text").GetString()));
+    }
+
+    [Fact]
+    public async Task ShowAndFullList_RenderSnippetsAsHeaderDescriptionCommandAndRawText()
+    {
+        var env = CreateEnvironment();
+        var database = NoteScope.ForDatabase(HelpUrl, "Samples");
+        await env.Manager.AddSnippetAsync(_config, database, "stormStates", "let stormStates = StormEvents\n    | distinct State;", "Distinct US states with storms", default);
+
+        var show = await env.Manager.ShowAsync(_config, database, null, includeInherited: false, default);
+        var full = await env.Manager.ListAsync(_config, new NotesListOptions(Full: true), default);
+
+        var expected = string.Join(Environment.NewLine,
+            "--- help/Samples#1 (database kql snippet stormStates) ---",
+            "Description: Distinct US states with storms",
+            "Run: kusto query --use stormStates --cluster https://help.kusto.windows.net --database Samples \"stormStates | take 10\"",
+            "let stormStates = StormEvents",
+            "    | distinct State;");
+        Assert.Equal(expected, show.Message);
+        Assert.Equal(expected, full.Message);
+        Assert.Null(full.Table);
     }
 
     [Fact]
@@ -265,7 +300,13 @@ public sealed class NotesManagerTests : IDisposable
 
         var output = await env.Manager.AddSnippetAsync(_config, database, "stormStates", "let stormStates = StormEvents | distinct State;", default);
 
-        Assert.Equal("Saved KQL snippet 'stormStates' as help/Samples#1 to database 'Samples' on 'https://help.kusto.windows.net'. Use it with: kusto query --use stormStates \"...\"", output.Message);
+        Assert.Equal(
+            string.Join(Environment.NewLine,
+                "Saved KQL snippet 'stormStates' as help/Samples#1 to database 'Samples' on 'https://help.kusto.windows.net'.",
+                "Use it: kusto query --use stormStates --cluster https://help.kusto.windows.net --database Samples \"stormStates | take 10\"",
+                "Describe what it produces: kusto notes update help/Samples#1 --description \"...\" (or start the snippet with a // comment).",
+                "Tip: also save a database note saying when to use it, so the next session does: kusto notes add --cluster help --database Samples \"Base queries about <topic> on the stormStates snippet (kusto query --use stormStates).\""),
+            output.Message);
         var note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(database));
         Assert.True(note.IsKqlSnippet);
         Assert.Equal("stormStates", note.Name);
@@ -289,14 +330,18 @@ public sealed class NotesManagerTests : IDisposable
 
         var output = await env.Manager.ListAsync(_config, new NotesListOptions(), default);
         Assert.Equal("Plain note", output.Table!.Rows[0][2]);
-        Assert.Equal("[kql stormStates] // Distinct states", output.Table.Rows[1][2]);
+        Assert.Equal("[kql stormStates] Distinct states", output.Table.Rows[1][2]);
+        Assert.Equal("Run stormStates: kusto query --use stormStates \"stormStates | take 10\"", output.Footer);
 
         using var json = JsonDocument.Parse(new OutputFormatter().Format(output, OutputFormat.Json));
         var notes = json.RootElement.GetProperty("notes");
         Assert.Equal("text", notes[0].GetProperty("kind").GetString());
         Assert.False(notes[0].TryGetProperty("name", out _));
+        Assert.False(notes[0].TryGetProperty("useCommand", out _));
         Assert.Equal("kql", notes[1].GetProperty("kind").GetString());
         Assert.Equal("stormStates", notes[1].GetProperty("name").GetString());
+        Assert.Equal("Distinct states", notes[1].GetProperty("description").GetString());
+        Assert.Equal("kusto query --use stormStates \"stormStates | take 10\"", notes[1].GetProperty("useCommand").GetString());
 
         var kqlOnly = await env.Manager.ListAsync(_config, new NotesListOptions(KqlOnly: true), default);
         Assert.Equal("global#2", Assert.Single(kqlOnly.Table!.Rows)[0]);
@@ -318,6 +363,24 @@ public sealed class NotesManagerTests : IDisposable
         Assert.Equal("a", note.Name);
         Assert.True(note.IsKqlSnippet);
         Assert.Equal("let a = 2;", note.Text);
+
+        await env.Manager.UpdateAsync(_config, reference, null, "  Answer\nto everything ", default);
+        note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(NoteScope.Global));
+        Assert.Equal("Answer to everything", note.Description);
+        Assert.Equal("let a = 2;", note.Text);
+
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Plain", default);
+        await Assert.ThrowsAsync<UserFacingException>(() => env.Manager.UpdateAsync(_config, new NoteReference(NoteScope.Global, 2), null, "x", default));
+    }
+
+    [Theory]
+    [InlineData(null, "// Distinct states\n//   with storms\n\nlet a = 1;", "Distinct states with storms")]
+    [InlineData("Explicit", "// Comment\nlet a = 1;", "Explicit")]
+    [InlineData(null, "\n// Leading blank line\nlet a = 1; // trailing", "Leading blank line")]
+    [InlineData(null, "let a = 1;\n// not leading", null)]
+    public void GetDescription_PrefersExplicitThenLeadingCommentBlock(string? description, string text, string? expected)
+    {
+        Assert.Equal(expected, KqlSnippets.GetDescription(new NoteEntry { Kind = NoteKinds.Kql, Name = "a", Description = description, Text = text }));
     }
 
     [Fact]

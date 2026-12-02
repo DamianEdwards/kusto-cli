@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Kusto.Language;
 using Microsoft.Extensions.Logging;
 
 namespace Kusto.Cli;
@@ -35,7 +36,7 @@ internal static class NoteHints
         try
         {
             document ??= await runtime.NotesStore.ReadAsync(config, cancellationToken);
-            AddDatabaseHints(runtime.Hints, config, document, clusterUrl, database, tables, surfacedScopes, suggestSaving);
+            AddDatabaseHints(runtime.Hints, config, document, clusterUrl, database, tables, surfacedScopes, suggestSaving, GetSeenFilter(runtime));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -45,7 +46,8 @@ internal static class NoteHints
 
     /// <summary>
     /// Adds query hints: notes for the database and its parents plus table notes whose table name
-    /// appears as an identifier in <paramref name="queryText"/>, or a suggestion to save notes.
+    /// appears as an identifier in <paramref name="queryText"/>, or a suggestion to save notes when the
+    /// query reads at least one table.
     /// </summary>
     public static async Task TryAddQueryHintsAsync(
         CliRuntime runtime,
@@ -59,13 +61,35 @@ internal static class NoteHints
         {
             var document = await runtime.NotesStore.ReadAsync(config, cancellationToken);
             var tables = FindReferencedNotedTables(document, clusterUrl, database, queryText);
-            AddDatabaseHints(runtime.Hints, config, document, clusterUrl, database, tables, [], suggestSaving: true);
+            AddDatabaseHints(
+                runtime.Hints,
+                config,
+                document,
+                clusterUrl,
+                database,
+                tables,
+                [],
+                suggestSaving: ReferencesExternalData(queryText),
+                GetSeenFilter(runtime));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             runtime.Logger.LogDebug(ex, "Could not compute query notes hints.");
         }
     }
+
+    /// <summary>
+    /// Whether the query reads anything outside itself (a table, function, or other database entity). Queries
+    /// such as <c>print now()</c> or <c>range x from 1 to 3 step 1</c> analyze cleanly without any schema, so they don't.
+    /// </summary>
+    internal static bool ReferencesExternalData(string queryText)
+    {
+        var code = KustoCode.ParseAndAnalyze(queryText, GlobalState.Default);
+        return code.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+    }
+
+    private static Func<NoteScope, bool>? GetSeenFilter(CliRuntime runtime)
+        => runtime.HintEmitter?.GetRecentlySeenNotesFilter();
 
     public static void AddDatabaseHints(
         HintCollector hints,
@@ -75,10 +99,11 @@ internal static class NoteHints
         string database,
         IReadOnlyCollection<string>? tables,
         IReadOnlyCollection<NoteScope> surfacedScopes,
-        bool suggestSaving)
+        bool suggestSaving,
+        Func<NoteScope, bool>? isRecentlySeen = null)
     {
         var databaseScope = NoteScope.ForDatabase(clusterUrl, database);
-        var notesAvailable = BuildNotesAvailableHint(config, document, databaseScope, tables, surfacedScopes, hints.IsAgent);
+        var notesAvailable = BuildNotesAvailableHint(config, document, databaseScope, tables, surfacedScopes, hints.IsAgent, isRecentlySeen);
         if (notesAvailable is not null)
         {
             hints.Add(notesAvailable);
@@ -139,18 +164,20 @@ internal static class NoteHints
         NoteScope databaseScope,
         IReadOnlyCollection<string>? tables,
         IReadOnlyCollection<NoteScope> surfacedScopes,
-        bool isAgent)
+        bool isAgent,
+        Func<NoteScope, bool>? isRecentlySeen = null)
     {
         var surfaced = surfacedScopes.ToHashSet();
+        bool Skip(NoteScope scope) => surfaced.Contains(scope) || (isRecentlySeen?.Invoke(scope) ?? false);
         var parentCounts = NotesManager.GetScopeChain(databaseScope)
-            .Where(scope => !surfaced.Contains(scope))
+            .Where(scope => !Skip(scope))
             .Select(scope => (scope.Kind, Count: document.GetNotes(scope).Count))
             .Where(item => item.Count > 0)
             .ToList();
 
         var tableFilter = tables?.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var tableScopes = GetNotedTableScopes(document, databaseScope)
-            .Where(scope => !surfaced.Contains(scope) && (tableFilter is null || tableFilter.Contains(scope.Table!)))
+            .Where(scope => !Skip(scope) && (tableFilter is null || tableFilter.Contains(scope.Table!)))
             .ToList();
         var tableNoteCount = tableScopes.Sum(scope => document.GetNotes(scope).Count);
 
@@ -181,11 +208,12 @@ internal static class NoteHints
     internal static CliHint BuildSaveNotesHint(KustoConfig config, NoteScope databaseScope, bool isAgent)
     {
         var label = FormatDatabaseLabel(config, databaseScope);
-        var command = $"kusto notes add --cluster {NotesManager.QuoteArgument(NoteReferences.GetClusterLabel(config, databaseScope.ClusterUrl!))} --database {NotesManager.QuoteArgument(databaseScope.Database!)} \"...\" (or --table <name>)";
-        const string snippetTip = " Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.";
+        var command = $"kusto notes add --cluster {NotesManager.QuoteArgument(NoteReferences.GetClusterLabel(config, databaseScope.ClusterUrl!))} --database {NotesManager.QuoteArgument(databaseScope.Database!)} \"...\"";
+        const string writingTip = " Write notes as instructions for the next session; use --table only for facts about one table.";
+        const string snippetTip = " Save reusable 'let' statements with --kql --name <name> for 'kusto query --use <name>'.";
         var text = isAgent
-            ? $"No saved notes for {label}. {AgentPrefix}if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: {command}.{snippetTip}"
-            : $"No saved notes for {label}. Save useful facts for next time: {command}.{snippetTip}";
+            ? $"No saved notes for {label}. {AgentPrefix}if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: {command}.{writingTip}{snippetTip}"
+            : $"No saved notes for {label}. Save useful facts for next time: {command}.{writingTip}{snippetTip}";
         return new CliHint(HintIds.SaveNotes, BuildScopeKey(databaseScope, []), text, HintIds.SaveNotesThrottle);
     }
 

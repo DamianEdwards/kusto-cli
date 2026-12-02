@@ -42,7 +42,7 @@ public sealed class NoteReferencesTests
     [InlineData("help#0")]
     [InlineData("help//Samples#1")]
     [InlineData("a/b/c/d#1")]
-    [InlineData("unknown#1")]
+    [InlineData("not a cluster#1")]
     public void Parse_RejectsInvalidReferences(string reference)
     {
         Assert.Throws<UserFacingException>(() => NoteReferences.Parse(Config, reference));
@@ -102,9 +102,24 @@ public sealed class NoteReferencesTests
     [InlineData("notes", "export", "notes.json")]
     [InlineData("notes", "import", "notes.json")]
     [InlineData("table", "notes", "StormEvents", "--add", "note")]
+    [InlineData("notes")]
+    [InlineData("notes", "--cluster", "help", "--database", "Samples")]
+    [InlineData("notes", "add", "--kql", "--name", "a", "--description", "What a returns", "--global", "let a = 1;")]
+    [InlineData("notes", "update", "global#1", "--description", "What a returns")]
+    [InlineData("query", "print 1", "--timeout", "10m")]
     public void Parse_NotesCommands(params string[] args)
     {
         var result = CommandFactory.CreateRootCommand().Parse(args, new ParserConfiguration());
         Assert.Empty(result.Errors);
+    }
+
+    [Fact]
+    public void Parse_BareNotesRunsList()
+    {
+        var result = CommandFactory.CreateRootCommand().Parse(["notes", "--kql"], new ParserConfiguration());
+
+        Assert.Empty(result.Errors);
+        Assert.Equal("notes", result.CommandResult.Command.Name);
+        Assert.NotNull(result.CommandResult.Command.Action);
     }
 }

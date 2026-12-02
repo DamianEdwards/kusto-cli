@@ -4,6 +4,42 @@ namespace Kusto.Cli;
 
 internal static class QueryValidator
 {
+    /// <summary>
+    /// 'kusto query' only sends KQL queries (the v2 query endpoint rejects control commands). Fail locally for
+    /// text that starts with a control command such as <c>.show tables</c> and point at the matching command,
+    /// rather than routing commands to the management endpoint, so <c>kusto query</c> can never run a command.
+    /// </summary>
+    public static void EnsureNotControlCommand(string query)
+    {
+        var commandText = GetLeadingControlCommand(query);
+        if (commandText is null)
+        {
+            return;
+        }
+
+        var verb = commandText.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+        var name = verb.Length >= 2 ? $"{verb[0]} {verb[1]}" : verb[0];
+        throw new UserFacingException(
+            $"'kusto query' runs KQL queries, not control commands like '{name}'. " +
+            "Use 'kusto database list' for databases, 'kusto table list' for tables, and 'kusto table show <table>' for a table's schema. " +
+            "Other control commands aren't supported by this CLI.");
+    }
+
+    internal static string? GetLeadingControlCommand(string query)
+    {
+        foreach (var rawLine in query.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var line = rawLine.TrimStart();
+            if (line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return line.StartsWith('.') ? line : null;
+        }
+
+        return null;
+    }
     public static void Validate(string query, string errorPrefix = "The query is invalid", string? errorSuffix = null)
     {
         if (string.IsNullOrWhiteSpace(query))

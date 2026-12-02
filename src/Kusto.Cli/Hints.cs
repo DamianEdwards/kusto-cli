@@ -58,6 +58,19 @@ public sealed class HintCollector(DetectedAgent? agent)
 
     public void RecordContextRun() => ContextRunRecorded = true;
 
+    private readonly HashSet<NoteScope> _notesSeen = [];
+
+    /// <summary>Note scopes the command printed or wrote; persisted to hint state on success.</summary>
+    public IReadOnlyCollection<NoteScope> NotesSeen => _notesSeen;
+
+    public void RecordNotesSeen(IEnumerable<NoteScope>? scopes)
+    {
+        foreach (var scope in scopes ?? [])
+        {
+            _notesSeen.Add(scope);
+        }
+    }
+
     /// <summary>True when the command opted out of the <c>context</c> hint (for example <c>kusto notes</c>).</summary>
     public bool ContextHintSuppressed { get; private set; }
 
@@ -70,6 +83,17 @@ public sealed class HintState
 
     /// <summary>Last-shown timestamps keyed by <c>&lt;hintId&gt;|&lt;scopeKey&gt;</c> (or <c>&lt;hintId&gt;</c> for global hints).</summary>
     public Dictionary<string, DateTimeOffset> Shown { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// When notes for a scope were last read (<c>notes show/list</c>, focused <c>context</c>) or written (<c>notes add</c>),
+    /// keyed by <see cref="GetNotesScopeKey"/>. <c>notes-available</c> skips these scopes for its throttle window.
+    /// </summary>
+    public Dictionary<string, DateTimeOffset> NotesSeen { get; set; } = new(StringComparer.Ordinal);
+
+    public static string GetNotesScopeKey(NoteScope scope)
+        => scope.Kind == NoteScopeKind.Global
+            ? "global"
+            : string.Join('|', scope.ClusterUrl!.ToLowerInvariant(), scope.Database?.ToLowerInvariant() ?? string.Empty, scope.Table?.ToLowerInvariant() ?? string.Empty);
 }
 
 /// <summary>
@@ -114,6 +138,9 @@ internal sealed class HintStateStore(string path, ILogger logger)
                 state.Shown = state.Shown is null
                     ? new(StringComparer.Ordinal)
                     : new(state.Shown, StringComparer.Ordinal);
+                state.NotesSeen = state.NotesSeen is null
+                    ? new(StringComparer.Ordinal)
+                    : new(state.NotesSeen, StringComparer.Ordinal);
                 return state;
             }
         }
@@ -163,6 +190,13 @@ internal sealed class HintStateStore(string path, ILogger logger)
             state.Shown.Remove(key);
         }
 
+        // Seen scopes only matter within the notes-available throttle window.
+        var seenCutoff = now - HintIds.NotesAvailableThrottle;
+        foreach (var key in state.NotesSeen.Where(pair => pair.Value < seenCutoff).Select(pair => pair.Key).ToList())
+        {
+            state.NotesSeen.Remove(key);
+        }
+
         if (state.LastContextRunUtc < cutoff)
         {
             state.LastContextRunUtc = null;
@@ -189,6 +223,20 @@ internal sealed class HintEmitter(
             Environment.GetEnvironmentVariable,
             logger);
 
+    /// <summary>
+    /// Returns a predicate for note scopes read or written within the <c>notes-available</c> throttle window.
+    /// Reads hint state once; failures yield an empty set.
+    /// </summary>
+    public Func<NoteScope, bool> GetRecentlySeenNotesFilter()
+    {
+        var now = timeProvider.GetUtcNow();
+        var recent = stateStore.Read().NotesSeen
+            .Where(pair => pair.Value <= now && now - pair.Value < HintIds.NotesAvailableThrottle)
+            .Select(pair => pair.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        return scope => recent.Contains(HintState.GetNotesScopeKey(scope));
+    }
+
     public async Task EmitAsync(
         HintCollector collector,
         IConfigStore configStore,
@@ -196,7 +244,7 @@ internal sealed class HintEmitter(
         bool useAnsi,
         CancellationToken cancellationToken)
     {
-        if (collector.Hints.Count == 0 && !collector.ContextRunRecorded)
+        if (collector.Hints.Count == 0 && !collector.ContextRunRecorded && collector.NotesSeen.Count == 0)
         {
             return;
         }
@@ -208,6 +256,12 @@ internal sealed class HintEmitter(
         if (collector.ContextRunRecorded)
         {
             state.LastContextRunUtc = now;
+            stateChanged = true;
+        }
+
+        foreach (var scope in collector.NotesSeen)
+        {
+            state.NotesSeen[HintState.GetNotesScopeKey(scope)] = now;
             stateChanged = true;
         }
 

@@ -74,8 +74,8 @@ public sealed class NoteHintsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, "No saved notes for help/Samples. Save useful facts for next time: kusto notes add --cluster help --database Samples \"...\" (or --table <name>). Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.")]
-    [InlineData(true, "No saved notes for help/Samples. AI agents: if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: kusto notes add --cluster help --database Samples \"...\" (or --table <name>). Reusable 'let' statements can be saved with --kql --name <name> and reused with 'kusto query --use <name>'.")]
+    [InlineData(false, "No saved notes for help/Samples. Save useful facts for next time: kusto notes add --cluster help --database Samples \"...\". Write notes as instructions for the next session; use --table only for facts about one table. Save reusable 'let' statements with --kql --name <name> for 'kusto query --use <name>'.")]
+    [InlineData(true, "No saved notes for help/Samples. AI agents: if the user gave you durable facts (which tables to use, key columns, filters, gotchas) or reusable KQL, ask the user whether to save them for future sessions: kusto notes add --cluster help --database Samples \"...\". Write notes as instructions for the next session; use --table only for facts about one table. Save reusable 'let' statements with --kql --name <name> for 'kusto query --use <name>'.")]
     public void QueryHints_SuggestSavingWhenDatabaseHasNoNotes(bool agent, string expected)
     {
         AddNote(NoteScope.ForDatabase(HelpUrl, "Other"));
@@ -84,6 +84,52 @@ public sealed class NoteHintsTests : IDisposable
 
         Assert.Equal(HintIds.SaveNotes, hint.Id);
         Assert.Equal(expected, hint.Text);
+    }
+
+    [Theory]
+    [InlineData("print x = 1", false)]
+    [InlineData("range x from 1 to 3 step 1 | extend y = x * 2", false)]
+    [InlineData("let a = 1; print a", false)]
+    [InlineData("StormEvents | take 5", true)]
+    [InlineData("let s = StormEvents | where State == 'TEXAS'; s | count", true)]
+    public void ReferencesExternalData_IsFalseForSelfContainedQueries(string query, bool expected)
+    {
+        Assert.Equal(expected, NoteHints.ReferencesExternalData(query));
+    }
+
+    [Fact]
+    public void DatabaseHints_SkipScopesRecentlySeen()
+    {
+        var databaseScope = NoteScope.ForDatabase(HelpUrl, "Samples");
+        var tableScope = NoteScope.ForTable(HelpUrl, "Samples", "StormEvents");
+        AddNote(databaseScope);
+        AddNote(tableScope);
+
+        var hints = new HintCollector(null);
+        NoteHints.AddDatabaseHints(hints, _config, _document, HelpUrl, "Samples", ["StormEvents"], [], suggestSaving: true, scope => scope == databaseScope || scope == tableScope);
+        Assert.Empty(hints.Hints);
+
+        NoteHints.AddDatabaseHints(hints, _config, _document, HelpUrl, "Samples", ["StormEvents"], [], suggestSaving: true, scope => scope == databaseScope);
+        var hint = Assert.Single(hints.Hints);
+        Assert.StartsWith("1 saved note applies to help/Samples (1 table StormEvents).", hint.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NotesSeenAreRecordedAndExpireWithTheNotesAvailableWindow()
+    {
+        var clock = new MutableTimeProvider(Start);
+        var emitter = new HintEmitter(new HintStateStore(Path.Combine(_root, "hint-state.json"), NullLogger.Instance), clock, _ => null, NullLogger.Instance);
+        var configStore = new FileConfigStore(Path.Combine(_root, "config.json"));
+        var databaseScope = NoteScope.ForDatabase(HelpUrl, "Samples");
+        var read = new HintCollector(null);
+        read.RecordNotesSeen([databaseScope]);
+
+        await EmitAsync(emitter, configStore, read);
+
+        Assert.True(emitter.GetRecentlySeenNotesFilter()(databaseScope));
+        Assert.False(emitter.GetRecentlySeenNotesFilter()(NoteScope.ForDatabase(HelpUrl, "Other")));
+        clock.Now = Start + HintIds.NotesAvailableThrottle;
+        Assert.False(emitter.GetRecentlySeenNotesFilter()(databaseScope));
     }
 
     [Fact]

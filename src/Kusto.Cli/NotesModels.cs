@@ -200,6 +200,13 @@ public sealed class NoteEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Kind { get; set; }
 
+    /// <summary>
+    /// Optional one-line description of what a KQL snippet produces (<c>--description</c>). When absent, a
+    /// leading <c>//</c> comment block in the snippet text describes it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; set; }
+
     public string Text { get; set; } = string.Empty;
     public DateTimeOffset? CreatedAtUtc { get; set; }
     public DateTimeOffset? UpdatedAtUtc { get; set; }
@@ -240,6 +247,14 @@ public sealed class NoteListItem
     /// <summary>Snippet name for <c>kql</c> notes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Name { get; init; }
+
+    /// <summary>For <c>kql</c> notes: the snippet description, from <c>--description</c> or its leading <c>//</c> comments.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
+
+    /// <summary>For <c>kql</c> notes: a ready-to-run <c>kusto query --use</c> command for the snippet's scope.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UseCommand { get; init; }
 
     public string Summary { get; init; } = string.Empty;
 
