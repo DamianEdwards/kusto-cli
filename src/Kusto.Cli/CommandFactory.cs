@@ -31,6 +31,7 @@ public static class CommandFactory
             BuildClusterCommand(formatOption, logLevelOption),
             BuildDatabaseCommand(formatOption, logLevelOption),
             BuildTableCommand(formatOption, logLevelOption),
+            NotesCommands.Create(formatOption, logLevelOption),
             BuildQueryCommand(formatOption, logLevelOption),
             BuildDiagnosticsCommand()
         };
@@ -121,7 +122,10 @@ public static class CommandFactory
                             ["Run KQL", "kusto query --format markdown --chart \"StormEvents | summarize Count=count() by State | top 5 by Count desc | render piechart\" --cluster help --database Samples"],
                             ["Run KQL", "kusto query \"StormEvents | summarize EventCount=count() by State | top 10 by EventCount desc\" --format csv --cluster help --database Samples > top-states.csv"],
                             ["Run KQL", "kusto query --file .\\queries\\top-states.kql --cluster help --database Samples"],
-                            ["Optional aliases", "aliases | clusters | db | databases | tables | ls | get | schema | rm | delete | use | run | exec | --db | --limit | -f"]
+                            ["Notes", "kusto notes list --search \"StormEvents state\""],
+                            ["Notes", "kusto notes show --cluster help --database Samples --table StormEvents"],
+                            ["Notes", "kusto notes add --cluster help --database Samples \"Use StormEvents for weather samples.\""],
+                            ["Optional aliases", "aliases | clusters | db | databases | tables | note | ls | get | schema | rm | delete | edit | use | run | exec | --db | --limit | -f"]
                         ])
                 }), cancellationToken);
         });
@@ -214,8 +218,13 @@ public static class CommandFactory
                     properties["Tenant"] = cluster.Authentication?.TenantId;
                 }
 
+                var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
+                var scope = NoteScope.ForCluster(normalizedUrl);
                 return new CliOutput
                 {
+                    Message = JoinNonEmpty(
+                        NotesManager.BuildInlineNotes(notesDocument, scope, "Cluster notes:"),
+                        NotesManager.BuildInheritedNotesPointer(config, notesDocument, scope)),
                     Properties = properties
                 };
             }, cancellationToken);
@@ -523,9 +532,18 @@ public static class CommandFactory
                     throw new UserFacingException($"Database '{databaseName}' was not found.");
                 }
 
+                var properties = ConvertRowToProperties(result, 0);
+                var resolvedName = properties.TryGetValue("DatabaseName", out var name) && !string.IsNullOrWhiteSpace(name)
+                    ? name
+                    : databaseName;
+                var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
+                var scope = NoteScope.ForDatabase(resolvedCluster.Url, resolvedName);
                 return new CliOutput
                 {
-                    Properties = ConvertRowToProperties(result, 0)
+                    Message = JoinNonEmpty(
+                        NotesManager.BuildInlineNotes(notesDocument, scope, "Database notes:"),
+                        NotesManager.BuildInheritedNotesPointer(config, notesDocument, scope)),
+                    Properties = properties
                 };
             }, cancellationToken);
         });
@@ -820,16 +838,20 @@ public static class CommandFactory
                     refreshOfflineData,
                     ct);
 
+                var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
+                var tableScope = NoteScope.ForTable(resolvedCluster.Url, resolvedDatabase, tableName);
                 return new CliOutput
                 {
-                    Message = details.NotesMessage,
+                    Message = JoinNonEmpty(
+                        details.NotesMessage,
+                        NotesManager.BuildInheritedNotesPointer(config, notesDocument, tableScope)),
                     Properties = details.Properties,
                     Table = details.Columns
                 };
             }, cancellationToken);
         });
 
-        var notesCommand = new Command("notes", "Manage extra notes associated with a table.")
+        var notesCommand = new Command("notes", "Manage table-scoped notes (compatibility alias; prefer 'kusto notes' for global, cluster, database, and table notes).")
         {
             notesTableArgument,
             notesClusterOption,
@@ -1273,6 +1295,12 @@ public static class CommandFactory
     private static int CountSpecified(params bool[] values)
     {
         return values.Count(value => value);
+    }
+
+    private static string? JoinNonEmpty(params string?[] parts)
+    {
+        var present = parts.Where(part => !string.IsNullOrWhiteSpace(part)).ToList();
+        return present.Count == 0 ? null : string.Join(Environment.NewLine + Environment.NewLine, present);
     }
 
     private static void EnsureNoScopedTableOptions(string? tableName, string? clusterReference, string? databaseName, string optionName)

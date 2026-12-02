@@ -74,7 +74,7 @@ public sealed class TableOfflineDataManagerTests : IDisposable
         var output = await manager.ClearOfflineDataAsync(config, null, null, null, CancellationToken.None);
 
         Assert.Equal(
-            "Cleared offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto table notes --clear' to remove them.",
+            "Cleared offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto notes clear' or 'kusto notes purge' to remove them.",
             output.Message);
         Assert.Empty(Directory.GetFiles(CacheDirectory("a")));
         Assert.Equal(1, (await notesStore.ReadAsync(config, CancellationToken.None)).CountNotes());
@@ -175,7 +175,7 @@ public sealed class TableOfflineDataManagerTests : IDisposable
         var entry = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
 
         Assert.Equal(
-            "Purged offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto table notes --clear' to remove them.",
+            "Purged offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto notes clear' or 'kusto notes purge' to remove them.",
             output.Message);
         Assert.NotNull(entry);
         Assert.Equal(["OtherTable"], DatabaseSchemaJson.GetTableNames(entry.SchemaJson, Database));

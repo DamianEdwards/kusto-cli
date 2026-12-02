@@ -8,7 +8,7 @@ That means the offline data currently covers:
 - table-level docstrings
 - column-level docstrings when Kusto returns them in the schema payload
 
-Notes created with `table notes` are user data, not cache, and are stored separately (see [Saved notes](#saved-notes)). `table show` still echoes a table's notes.
+Notes created with `kusto notes` (or `table notes`) are user data, not cache, and are stored separately (see [Saved notes](#saved-notes)). `table show` still echoes a table's notes.
 
 ## Defaults
 
@@ -32,7 +32,7 @@ Manual offline-data operations still use the same on-disk location, and `table s
 
 Notes are stored in `notes.json` in the kusto home directory (`KUSTO_HOME`, else the directory of `KUSTO_CONFIG_PATH`, else `~/.kusto`). Set `KUSTO_NOTES_PATH` to use a different file. Deleting or clearing the schema cache never removes notes.
 
-The notes file supports global, cluster, database, and table scopes; today the `table notes` command manages table-scoped notes. Notes are numbered sequentially within each scope in list order, so IDs can shift after a delete.
+The notes file supports global, cluster, database, and table scopes, managed with `kusto notes` (see [Saved notes in the README](../README.md#saved-notes)); `table notes` manages table-scoped notes. Notes are numbered sequentially within each scope in list order, so IDs and refs can shift after a delete.
 
 Several `kusto` processes can update notes at the same time: writes take a short-lived `notes.json.lock` file and replace `notes.json` atomically. If `notes.json` can't be read, kusto doesn't overwrite it; the next notes change moves it to `notes.json.corrupt-<timestamp>` and reports where it went.
 
@@ -46,7 +46,7 @@ Earlier versions stored table notes inside schema-cache entries. The first time 
 
 Limitations:
 
-- Only the currently configured schema-cache directory (`KUSTO_SCHEMA_CACHE_PATH` / `schemaCache.path` / the default) is migrated. If you changed the cache path earlier, import an older export with `kusto table --import-offline-data`.
+- Only the currently configured schema-cache directory (`KUSTO_SCHEMA_CACHE_PATH` / `schemaCache.path` / the default) is migrated. If you changed the cache path earlier, import an older export with `kusto notes import <file>` or `kusto table --import-offline-data <file>`.
 - After migrating, older kusto versions no longer see your notes. Restore them from the backup file if you downgrade.
 
 ## Example: PowerShell
@@ -59,7 +59,7 @@ $env:KUSTO_SCHEMA_CACHE_TTL_SECONDS = "3600"
 kusto table show StormEvents --cluster help --database Samples
 
 # Add a note that will be echoed back in later `table show` output
-kusto table notes StormEvents --cluster help --database Samples --add "Use this for weather samples."
+kusto notes add --cluster help --database Samples --table StormEvents "Use this for weather samples."
 
 # Force a live refresh of the schema/docstrings and overwrite the cached copy
 kusto table show StormEvents --cluster help --database Samples --refresh-offline-data
@@ -102,11 +102,11 @@ kusto table StormEvents --cluster help --database Samples --clear-offline-data -
 
 ## Notes on destructive operations
 
-- `table notes --clear` prompts before clearing all notes unless `--force` is supplied.
+- `notes clear` and `table notes --clear` prompt before clearing notes unless `--force` is supplied. `notes purge` prompts with the list of database and table notes it will remove.
 - `table <table> --clear-offline-data` prompts before removing cached schema data for that table unless `--force` is supplied. Notes for the table are kept.
 - `table --clear-offline-data` prompts before removing all cached schema data unless `--force` is supplied. Notes are kept.
 - `table --purge-offline-data` prompts before verifying cached tables against live clusters/databases unless `--force` is supplied. It removes cached schema for tables that no longer exist but doesn't remove notes.
 
 ## Export format
 
-`table --export-offline-data` writes format version 2: `{ "formatVersion": 2, "entries": [ ...schema-only cache entries... ], "notes": { ...notes document... } }`. `table --import-offline-data` accepts version 2 and version 1 files (earlier exports and migration backups, where notes are embedded in each entry's `tableNotes`). Imported notes are merged into `notes.json`, skipping notes that already exist in the same scope.
+`table --export-offline-data` writes format version 2: `{ "formatVersion": 2, "entries": [ ...schema-only cache entries... ], "notes": { ...notes document... } }`. `table --import-offline-data` accepts version 2 and version 1 files (earlier exports and migration backups, where notes are embedded in each entry's `tableNotes`). Imported notes are merged into `notes.json`, skipping notes that already exist in the same scope. `kusto notes export` writes just the notes document, and `kusto notes import` accepts notes exports as well as both offline-data export versions.

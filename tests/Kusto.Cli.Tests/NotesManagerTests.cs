@@ -1,0 +1,304 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Kusto.Cli.Tests;
+
+public sealed class NotesManagerTests : IDisposable
+{
+    private const string HelpUrl = "https://help.kusto.windows.net";
+    private const string OtherUrl = "https://other.kusto.windows.net";
+
+    private readonly string _root = NotesTestSupport.CreateTemporaryDirectory();
+    private readonly KustoConfig _config;
+
+    public NotesManagerTests()
+    {
+        _config = new KustoConfig
+        {
+            Clusters = [new KnownCluster { Name = "help", Url = HelpUrl }],
+            DefaultClusterUrl = HelpUrl,
+            DefaultDatabases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [HelpUrl] = "Samples" },
+            SchemaCache = new SchemaCacheConfig { Path = Path.Combine(_root, "cache") }
+        };
+    }
+
+    public void Dispose() => NotesTestSupport.DeleteDirectory(_root);
+
+    [Fact]
+    public async Task ListAsync_OrdersByScopeKindAndUsesSummaries()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Table note", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "First line summary\nMore detail", default);
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global note", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForCluster(OtherUrl), "Cluster note", default);
+
+        var output = await env.Manager.ListAsync(_config, new NotesListOptions(), default);
+
+        Assert.NotNull(output.Table);
+        Assert.Equal(["Ref", "Scope", "Summary", "Chars", "Updated"], output.Table.Columns);
+        Assert.Equal(
+            ["global#1", "other.kusto.windows.net#1", "help/Samples#1", "help/Samples/StormEvents#1"],
+            output.Table.Rows.Select(row => row[0]));
+        Assert.Equal("First line summary", output.Table.Rows[2][2]);
+        Assert.Null(output.Footer);
+    }
+
+    [Fact]
+    public async Task ListAsync_WhenTruncated_AddsFooterAndJsonCounts()
+    {
+        var env = CreateEnvironment();
+        for (var i = 0; i < 3; i++)
+        {
+            await env.Manager.AddAsync(_config, NoteScope.Global, $"Note {i}", default);
+        }
+
+        var output = await env.Manager.ListAsync(_config, new NotesListOptions(Take: 2), default);
+
+        Assert.Equal(2, output.Table!.Rows.Count);
+        Assert.StartsWith("Showing 2 of 3 notes.", output.Footer, StringComparison.Ordinal);
+        using var json = JsonDocument.Parse(new OutputFormatter().Format(output, OutputFormat.Json));
+        Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal(2, json.RootElement.GetProperty("returned").GetInt32());
+        Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
+        var first = json.RootElement.GetProperty("notes")[0];
+        Assert.Equal("global#1", first.GetProperty("ref").GetString());
+        Assert.Equal("global", first.GetProperty("scope").GetProperty("kind").GetString());
+        Assert.False(first.TryGetProperty("text", out _));
+    }
+
+    [Fact]
+    public async Task ListAsync_SearchTermsAreAndedAndMatchScopeNames()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Use State column", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "State is uppercase", default);
+
+        var output = await env.Manager.ListAsync(_config, new NotesListOptions(Search: "stormevents state"), default);
+
+        var row = Assert.Single(output.Table!.Rows);
+        Assert.Equal("help/Samples/StormEvents#1", row[0]);
+    }
+
+    [Fact]
+    public async Task ListAsync_FiltersIncludeDescendantsUnlessExactScope()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForCluster(HelpUrl), "Cluster", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "Database", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Table", default);
+
+        var withDescendants = await env.Manager.ListAsync(_config, new NotesListOptions(ClusterUrl: HelpUrl), default);
+        var exact = await env.Manager.ListAsync(_config, new NotesListOptions(Database: "samples", ExactScope: true), default);
+
+        Assert.Equal(["Cluster", "Database", "Table"], withDescendants.Table!.Rows.Select(row => row[2]));
+        Assert.Equal(["Database"], exact.Table!.Rows.Select(row => row[2]));
+    }
+
+    [Fact]
+    public async Task ShowAsync_IncludesInheritedNotesInOrder()
+    {
+        var env = CreateEnvironment();
+        var table = NoteScope.ForTable(HelpUrl, "Samples", "StormEvents");
+        await env.Manager.AddAsync(_config, table, "Table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "Database", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForCluster(OtherUrl), "Unrelated", default);
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global", default);
+
+        var inherited = await env.Manager.ShowAsync(_config, table, null, includeInherited: true, default);
+        var exact = await env.Manager.ShowAsync(_config, table, null, includeInherited: false, default);
+
+        Assert.Equal(["Global", "Database", "Table"], inherited.Table!.Rows.Select(row => row[2]));
+        Assert.Equal(["Table"], exact.Table!.Rows.Select(row => row[2]));
+    }
+
+    [Fact]
+    public async Task AddAsync_RejectsOversizedNotesAndWarnsForLongNotes()
+    {
+        var stderr = new StringWriter();
+        var env = CreateEnvironment(standardError: stderr);
+
+        await env.Manager.AddAsync(_config, NoteScope.Global, new string('x', NotesManager.LongNoteWarningThreshold + 1), default);
+        var error = await Assert.ThrowsAsync<UserFacingException>(() =>
+            env.Manager.AddAsync(_config, NoteScope.Global, new string('x', NotesManager.MaxNoteLength + 1), default));
+
+        Assert.Contains("Long notes cost context", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("16,000", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Fact]
+    public async Task UpdateAndDelete_ByReference()
+    {
+        var env = CreateEnvironment();
+        var scope = NoteScope.ForDatabase(HelpUrl, "Samples");
+        await env.Manager.AddAsync(_config, scope, "One", default);
+        await env.Manager.AddAsync(_config, scope, "Two", default);
+
+        await env.Manager.UpdateAsync(_config, NoteReferences.Parse(_config, "help/Samples#2"), "Two updated", default);
+        var deleted = await env.Manager.DeleteAsync(_config, NoteReferences.Parse(_config, "help/Samples#1"), default);
+
+        var note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(scope));
+        Assert.Equal("Two updated", note.Text);
+        Assert.Contains("refs changed", deleted.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            env.Manager.DeleteAsync(_config, NoteReferences.Parse(_config, "help/Samples#5"), default));
+    }
+
+    [Fact]
+    public async Task ClearAsync_PromptsWithCountsAndClearsDescendants()
+    {
+        var prompt = new RecordingPrompt(answer: true);
+        var env = CreateEnvironment(prompt: prompt);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "Database", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Table 1", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "Other"), "Table 2", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForCluster(HelpUrl), "Cluster", default);
+
+        var output = await env.Manager.ClearAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), force: false, default);
+
+        Assert.Equal("Clear 3 notes for database 'Samples' on 'help' (including 2 table notes)?", Assert.Single(prompt.Prompts));
+        Assert.Equal("Cleared 3 notes for database 'Samples' on 'help'.", output.Message);
+        var remaining = await env.Store.ReadAsync(_config, default);
+        Assert.Equal(["Cluster"], remaining.Scopes.SelectMany(scope => scope.Notes).Select(note => note.Text));
+    }
+
+    [Fact]
+    public async Task ClearAsync_WhenDeclined_KeepsNotesAndForceSkipsPrompt()
+    {
+        var prompt = new RecordingPrompt(answer: false);
+        var env = CreateEnvironment(prompt: prompt);
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global", default);
+
+        var cancelled = await env.Manager.ClearAsync(_config, null, force: false, default);
+        Assert.Equal("Operation cancelled.", cancelled.Message);
+        Assert.Equal(1, (await env.Store.ReadAsync(_config, default)).CountNotes());
+
+        _ = await env.Manager.ClearAsync(_config, null, force: true, default);
+        Assert.Single(prompt.Prompts);
+        Assert.Equal(0, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Fact]
+    public async Task PurgeAsync_RemovesMissingDatabasesAndTablesAndSkipsUnreachableClusters()
+    {
+        var service = new FakeKustoService((cluster, database, command) =>
+        {
+            if (cluster.Url == OtherUrl)
+            {
+                throw new HttpRequestException("unreachable");
+            }
+
+            return command.StartsWith(".show databases", StringComparison.Ordinal)
+                ? new TabularData(["DatabaseName"], [["Samples"]])
+                : new TabularData(["TableName"], [["StormEvents"]]);
+        });
+        var env = CreateEnvironment(kustoService: service);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Live table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "Dropped"), "Dropped table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Gone"), "Dropped database", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Gone", "T"), "Dropped database table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(OtherUrl, "Unknown"), "Unreachable", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForCluster(HelpUrl), "Cluster notes are never purged", default);
+
+        var output = await env.Manager.PurgeAsync(_config, null, null, force: true, default);
+
+        Assert.StartsWith("Removed 3 notes saved for 1 database and 2 tables that no longer exist.", output.Message, StringComparison.Ordinal);
+        Assert.Contains("cluster 'other.kusto.windows.net'", output.Message, StringComparison.Ordinal);
+        var remaining = (await env.Store.ReadAsync(_config, default)).Scopes.SelectMany(scope => scope.Notes).Select(note => note.Text);
+        Assert.Equal(["Live table", "Unreachable", "Cluster notes are never purged"], remaining);
+    }
+
+    [Fact]
+    public async Task ExportThenImport_RoundTripsWithoutDuplicates()
+    {
+        var env = CreateEnvironment();
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Table", default);
+        var file = Path.Combine(_root, "export.json");
+
+        await env.Manager.ExportAsync(_config, file, default);
+        await env.Manager.ClearAsync(_config, NoteScope.Global, force: true, default);
+        var output = await env.Manager.ImportAsync(_config, file, default);
+
+        Assert.Equal($"Imported 1 note from '{file}'. Skipped 1 note that already existed.", output.Message);
+        Assert.Equal(2, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Fact]
+    public async Task ImportAsync_AcceptsVersion1OfflineDataExport()
+    {
+        var env = CreateEnvironment();
+        var file = Path.Combine(_root, "v1.json");
+        await File.WriteAllTextAsync(file, $$"""
+            { "formatVersion": 1, "entries": [ { "clusterUrl": "{{HelpUrl}}/", "databaseName": "Samples", "tableNotes": { "StormEvents": ["Legacy note"] } } ] }
+            """);
+
+        await env.Manager.ImportAsync(_config, file, default);
+
+        var note = Assert.Single((await env.Store.ReadAsync(_config, default)).GetNotes(NoteScope.ForTable(HelpUrl, "Samples", "StormEvents")));
+        Assert.Equal("Legacy note", note.Text);
+    }
+
+    [Fact]
+    public async Task BuildInheritedNotesPointer_CountsParentScopesOnly()
+    {
+        var env = CreateEnvironment();
+        var table = NoteScope.ForTable(HelpUrl, "Samples", "StormEvents");
+        await env.Manager.AddAsync(_config, table, "Table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Samples"), "Database", default);
+        await env.Manager.AddAsync(_config, NoteScope.Global, "Global", default);
+        var document = await env.Store.ReadAsync(_config, default);
+
+        Assert.Equal(
+            "2 more notes apply from database/global scope: kusto notes show --cluster help --database Samples --table StormEvents",
+            NotesManager.BuildInheritedNotesPointer(_config, document, table));
+        Assert.Null(NotesManager.BuildInheritedNotesPointer(_config, document, NoteScope.Global));
+    }
+
+    private (NotesManager Manager, FileNotesStore Store) CreateEnvironment(
+        IConfirmationPrompt? prompt = null,
+        IKustoService? kustoService = null,
+        TextWriter? standardError = null)
+    {
+        var store = NotesTestSupport.CreateStore(Path.Combine(_root, "home", "notes.json"));
+        var manager = new NotesManager(
+            store,
+            kustoService ?? new FakeKustoService((_, _, _) => throw new InvalidOperationException("Unexpected command.")),
+            prompt ?? new RecordingPrompt(answer: false),
+            standardError ?? TextWriter.Null,
+            NullLogger<NotesManager>.Instance);
+        return (manager, store);
+    }
+
+    private sealed class RecordingPrompt(bool answer) : IConfirmationPrompt
+    {
+        public List<string> Prompts { get; } = [];
+
+        public Task<bool> ConfirmAsync(string prompt, CancellationToken cancellationToken)
+        {
+            Prompts.Add(prompt);
+            return Task.FromResult(answer);
+        }
+    }
+
+    private sealed class FakeKustoService(Func<ResolvedCluster, string?, string, TabularData> handler) : IKustoService
+    {
+        public Task<TabularData> ExecuteManagementCommandAsync(
+            ResolvedCluster cluster,
+            string? database,
+            string command,
+            IReadOnlyDictionary<string, string>? queryParameters,
+            CancellationToken cancellationToken)
+            => Task.FromResult(handler(cluster, database, command));
+
+        public Task<QueryExecutionResult> ExecuteQueryAsync(
+            ResolvedCluster cluster,
+            string database,
+            string query,
+            bool includeStatistics,
+            CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+    }
+}

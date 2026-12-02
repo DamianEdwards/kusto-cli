@@ -128,6 +128,25 @@ public interface ITableOfflineDataManager
         CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Implements the <c>kusto notes</c> commands on top of <see cref="INotesStore"/>. Scopes passed in are
+/// already resolved; callers decide whether configured defaults apply.
+/// </summary>
+public interface INotesManager
+{
+    Task<CliOutput> ListAsync(KustoConfig config, NotesListOptions options, CancellationToken cancellationToken);
+    Task<CliOutput> ShowAsync(KustoConfig config, NoteScope scope, int? noteId, bool includeInherited, CancellationToken cancellationToken);
+    Task<CliOutput> AddAsync(KustoConfig config, NoteScope scope, string text, CancellationToken cancellationToken);
+    Task<CliOutput> UpdateAsync(KustoConfig config, NoteReference reference, string text, CancellationToken cancellationToken);
+    Task<CliOutput> DeleteAsync(KustoConfig config, NoteReference reference, CancellationToken cancellationToken);
+
+    /// <summary>Clears notes in <paramref name="scope"/> and its descendants, or every note when <paramref name="scope"/> is null.</summary>
+    Task<CliOutput> ClearAsync(KustoConfig config, NoteScope? scope, bool force, CancellationToken cancellationToken);
+    Task<CliOutput> PurgeAsync(KustoConfig config, string? clusterUrl, string? database, bool force, CancellationToken cancellationToken);
+    Task<CliOutput> ExportAsync(KustoConfig config, string filePath, CancellationToken cancellationToken);
+    Task<CliOutput> ImportAsync(KustoConfig config, string filePath, CancellationToken cancellationToken);
+}
+
 public interface IConfirmationPrompt
 {
     Task<bool> ConfirmAsync(string prompt, CancellationToken cancellationToken);
@@ -144,6 +163,7 @@ public sealed class CliRuntime(
     ITableSchemaProvider tableSchemaProvider,
     ITableOfflineDataManager tableOfflineDataManager,
     INotesStore notesStore,
+    INotesManager notesManager,
     IConfirmationPrompt confirmationPrompt,
     IOutputFormatter outputFormatter,
     params IDisposable[] additionalDisposables) : IDisposable
@@ -158,6 +178,7 @@ public sealed class CliRuntime(
     public ITableSchemaProvider TableSchemaProvider { get; } = tableSchemaProvider;
     public ITableOfflineDataManager TableOfflineDataManager { get; } = tableOfflineDataManager;
     public INotesStore NotesStore { get; } = notesStore;
+    public INotesManager NotesManager { get; } = notesManager;
     public IConfirmationPrompt ConfirmationPrompt { get; } = confirmationPrompt;
     public IOutputFormatter OutputFormatter { get; } = outputFormatter;
 

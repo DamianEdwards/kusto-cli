@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Kusto.Cli;
 
@@ -28,6 +29,40 @@ public sealed class CliOutput
     public string? ChartOutputPath { get; init; }
     [JsonIgnore]
     public bool IsQueryResultTable { get; init; }
+
+    /// <summary>
+    /// Text rendered after the table for human and markdown output (for example a truncation notice).
+    /// JSON output should carry the same information structurally via <see cref="JsonPayload"/>.
+    /// </summary>
+    [JsonIgnore]
+    public string? Footer { get; init; }
+
+    /// <summary>
+    /// When set, replaces the default <see cref="CliOutput"/> shape for <c>--format json</c>.
+    /// </summary>
+    [JsonIgnore]
+    public CliJsonPayload? JsonPayload { get; init; }
+}
+
+/// <summary>
+/// A command-specific JSON document serialized through source-generated metadata so it stays AOT-safe.
+/// </summary>
+public sealed class CliJsonPayload
+{
+    private readonly Func<string> _serialize;
+
+    private CliJsonPayload(Func<string> serialize)
+    {
+        _serialize = serialize;
+    }
+
+    public static CliJsonPayload Create<T>(T value, JsonTypeInfo<T> typeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return new CliJsonPayload(() => JsonSerializer.Serialize(value, typeInfo));
+    }
+
+    public string Serialize() => _serialize();
 }
 
 internal sealed record HumanChartRenderResult(string PlainText, string? AnsiText);

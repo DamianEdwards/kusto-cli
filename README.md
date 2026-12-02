@@ -32,7 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Basic public, US Government, and China cloud support for token audience selection and Web Explorer links
 - Optional per-cluster Windows Account Manager (WAM) work-account sign-in for cross-tenant clusters (`cluster login`/`logout`, Windows-only, Azure Public Cloud)
 - Multiple output formats (`human`, `json`, `markdown`/`md`, plus query-only `csv`)
-- Optional offline table data with TTL-based schema revalidation, per-table notes, and import/export support
+- Saved notes scoped globally or to a cluster, database, or table (`notes`), with bounded listings, search, and inheritance into `show` commands
+- Optional offline table data with TTL-based schema revalidation and import/export support
 - Configurable log verbosity with structured console/file logging
 - Signed and attested installers plus checksum/provenance-verifying self-update
 - Generated completion scripts for bash, zsh, fish, and PowerShell
@@ -301,9 +302,31 @@ If a query returns visualization metadata but `--chart` is omitted, the CLI will
 
 ## Offline table data
 
-`table show` uses on-disk offline table data by default for repeated schema discovery. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`, includes table and column docstrings in `table show`, and lets you attach per-table notes that are echoed back in `table show`. Notes are saved separately from the cache in `notes.json` in the kusto home directory, so clearing the cache never removes them.
+`table show` uses on-disk offline table data by default for repeated schema discovery. The CLI caches database schema snapshots, revalidates expired entries with `.show database ['<db>'] schema if_later_than "<version>" as json`, includes table and column docstrings in `table show`, and echoes saved table notes in `table show`. Notes are saved separately from the cache in `notes.json` in the kusto home directory, so clearing the cache never removes them (see [Saved notes](#saved-notes)).
 
 For configuration, cache locations, disable/override behavior, and offline-data management examples, see [docs/schema-cache.md](docs/schema-cache.md).
+
+## Saved notes
+
+`kusto notes` stores durable knowledge (which tables to use, key columns, filters, gotchas) so later sessions, including AI agents, can find it without being told again. Notes are scoped:
+
+| Scope | Applies to | Ref example |
+|---|---|---|
+| global | everything | `global#1` |
+| cluster | one cluster | `help#1` |
+| database | one database | `help/Samples#2` |
+| table | one table | `help/Samples/StormEvents#1` |
+
+A ref is `<cluster>[/<database>[/<table>]]#<n>`, where `<cluster>` is the saved cluster name or else the cluster host, and `<n>` is the note's position within its scope. Refs shift after a delete in the same scope. Scopes whose database or table name contains `/` or `#` (or proxy clusters with a URL path and no saved name) have no ref; use the option form (`--cluster`/`--database`/`--table` with `--id`) instead.
+
+- **Reads never use your defaults.** `notes list` with no options lists every note; `notes show` with no options shows global notes. `--cluster` accepts a saved name, URL, or host.
+- **Writes need an explicit scope.** `notes add` requires `--global`, `--cluster`, `--database`, or `--table`; the narrowest option picks the scope and a missing cluster/database falls back to your defaults. The output echoes the resolved scope.
+- **Bounded listings.** `notes list` returns an index (ref, scope, one-line summary, size, last update), 50 notes by default (`--take`). When truncated, a footer says how many were omitted. `--search` matches note text and scope names (space-separated terms must all match), `--exact-scope` skips descendant scopes, and `--full` includes full text. Use `--format json` for a structured `{ total, returned, truncated, notes }` result.
+- **Inheritance.** `notes show --cluster C --database D --table T` shows global, cluster, database, and table notes together (`--no-inherited` for just the exact scope). `table show`, `database show`, and `cluster show` print notes for their own scope plus one line pointing to notes inherited from parent scopes.
+- **Size.** Keep the first line of a note a short summary. Notes over 2,000 characters print a warning; the limit is 16,000. Pass `-` as the text to read a multi-line note from stdin.
+- **Cleanup.** `notes clear` removes a scope and everything under it (`--all` for every note) and prompts unless `--force`. `notes purge` checks the live clusters and removes database and table notes whose database or table no longer exists; cluster and global notes are never purged, and clusters that can't be reached are skipped and reported. Databases you can no longer see are treated as missing, so review the prompt before confirming.
+
+`table notes` still works as a table-scoped alias for older scripts.
 
 ## Global options
 
@@ -337,7 +360,15 @@ These options are available on all commands:
 | `table [<table>]` | Manage offline table data at the root command level. | optional `table` | `--export-offline-data`, `--import-offline-data`, `--purge-offline-data`, `--clear-offline-data`, `--cluster`, `--database`, `--force`, global options |
 | `table list` | List tables in a database. | none | `--cluster`, `--database`, `--filter`, `--take`, global options |
 | `table show <table>` | Show table details, column schema, docstrings, and stored notes. | `table` | `--cluster`, `--database`, `--refresh-offline-data`, global options |
-| `table notes [<table>]` | List, add, delete, or clear table notes. | optional `table` | `--cluster`, `--database`, `--add`, `--id`, `--delete`, `--clear`, `--force`, global options |
+| `table notes [<table>]` | Table-scoped notes (compatibility alias for `notes`). | optional `table` | `--cluster`, `--database`, `--add`, `--id`, `--delete`, `--clear`, `--force`, global options |
+| `notes list` | Bounded index of saved notes. Alias: `ls`. | none | `--cluster`, `--database`, `--table`, `--global`, `--search`, `--take`, `--exact-scope`, `--full`, global options |
+| `notes show [<ref>]` | Full text of one note, or of a scope including inherited notes. | optional `ref` | `--cluster`, `--database`, `--table`, `--global`, `--id`, `--no-inherited`, global options |
+| `notes add <text\|->` | Save a note to an explicit scope. | `text` | `--cluster`, `--database`, `--table`, `--global`, global options |
+| `notes update <ref> <text\|->` | Replace a note's text. Alias: `edit`. | `ref`, `text` | global options |
+| `notes delete <ref>` | Delete one note. Aliases: `rm`, `remove`. | `ref` | global options |
+| `notes clear` | Clear a scope and everything under it, or every note. | none | `--cluster`, `--database`, `--table`, `--global`, `--all`, `--force`, global options |
+| `notes purge` | Remove notes for databases/tables that no longer exist. | none | `--cluster`, `--database`, `--force`, global options |
+| `notes export <file>` / `notes import <file>` | Export notes to JSON, or merge notes from a notes export, offline-data export, or migration backup. | `file` | global options |
 | `query [<query>]` | Run KQL from inline text, file, or stdin. | optional `query` | `--file`, `--cluster`, `--database`, `--chart`, `--output-chart`, `--output-chart-width`, `--output-chart-height`, `--show-stats`, global options |
 
 ## Command-specific option details
@@ -357,7 +388,7 @@ These options are available on all commands:
 | `--import-offline-data <path>` | `table` | Import offline table data from JSON. |
 | `--purge-offline-data` | `table` | Remove offline data for tables that no longer exist. Alias: `-p`. |
 | `--clear-offline-data` | `table [<table>]` | Clear offline data for one table or for all tables. Alias: `-c`. |
-| `--force` | destructive `table` / `table notes` actions | Skip the confirmation prompt when clearing or purging offline data. Alias: `-f`. |
+| `--force` | destructive `table` / `table notes` / `notes clear` / `notes purge` actions | Skip the confirmation prompt when clearing or purging. Alias: `-f`. |
 | `--use` | `cluster add` | Also set the added cluster as the active/default cluster. |
 | `--auth <default\|wam>` | `cluster add` | Authentication mode for the cluster. Default is `default` (`DefaultAzureCredential`). `wam` uses Windows broker sign-in and requires `--tenant` and `--account`. |
 | `--tenant <tenantId>` | `cluster add`, `cluster login` | Entra tenant GUID to authenticate against. Required with `--auth wam`; on `cluster login` it sets/updates the saved tenant. |
@@ -379,10 +410,13 @@ Canonical command names are used in the examples above. These aliases are still 
 | `cluster` | `clusters` |
 | `database` | `databases`, `db` |
 | `table` | `tables` |
+| `notes` | `note` |
 | `query` | `run`, `exec` |
 | `list` | `ls` |
 | `show` | `get` (`table show` also supports `schema`) |
 | `remove` | `rm`, `delete` |
+| `notes delete` | `rm`, `remove` |
+| `notes update` | `edit` |
 | `set-default` | `use` |
 | `--database` | `--db` |
 | `--take` | `--limit` |
@@ -452,13 +486,19 @@ kusto table show StormEvents --cluster https://help.kusto.windows.net --database
 # Force a live refresh of the cached table details
 kusto table show StormEvents --cluster https://help.kusto.windows.net --database Samples --refresh-offline-data
 
-# Add and inspect table notes
-kusto table notes StormEvents --cluster https://help.kusto.windows.net --database Samples --add "Use this table for weather samples."
-kusto table notes StormEvents --cluster https://help.kusto.windows.net --database Samples
+# Save, find, and read notes
+kusto notes add --cluster help --database Samples --table StormEvents "Use this table for weather samples."
+kusto notes add --global "Telemetry clusters require the corp VPN."
+Get-Content .\gotchas.md | kusto notes add --cluster help --database Samples -
+kusto notes list --search "weather"
+kusto notes show --cluster help --database Samples --table StormEvents
+kusto notes show help/Samples/StormEvents#1
 
-# Delete a specific note or clear notes
-kusto table notes StormEvents --cluster https://help.kusto.windows.net --database Samples --delete 1
-kusto table notes --clear --force
+# Edit, delete, or clean up notes
+kusto notes update help/Samples/StormEvents#1 "Use StormEvents for US weather samples."
+kusto notes delete help/Samples/StormEvents#1
+kusto notes clear --cluster help --database Samples --force
+kusto notes purge
 
 # Export/import or clear offline data
 kusto table --export-offline-data .\offline-table-data.json
