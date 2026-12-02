@@ -478,4 +478,19 @@ public sealed class OutputFormatterTests
         Assert.Contains("```mermaid", rendered, StringComparison.Ordinal);
         Assert.Contains("pie showData", rendered, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void FormatMarkdown_KeepsMultiLineCellsInOneRowAndAppendsFooter()
+    {
+        var output = new CliOutput
+        {
+            Table = new TabularData(["Ref", "Note"], [["global#1", "line1\nline2"]]),
+            Footer = "Showing 1 of 2 notes."
+        };
+
+        var rendered = new OutputFormatter().Format(output, OutputFormat.Markdown);
+
+        Assert.Contains("| global#1 | line1<br>line2 |", rendered, StringComparison.Ordinal);
+        Assert.EndsWith("Showing 1 of 2 notes.", rendered, StringComparison.Ordinal);
+    }
 }

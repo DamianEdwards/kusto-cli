@@ -176,3 +176,44 @@ public sealed class NoteEntry
     public DateTimeOffset? CreatedAtUtc { get; set; }
     public DateTimeOffset? UpdatedAtUtc { get; set; }
 }
+
+/// <summary>JSON shape for <c>kusto notes list --format json</c>.</summary>
+public sealed class NotesListResult
+{
+    public int Total { get; init; }
+    public int Returned { get; init; }
+    public bool Truncated { get; init; }
+    public List<NoteListItem> Notes { get; init; } = [];
+}
+
+/// <summary>JSON shape for <c>kusto notes show --format json</c>.</summary>
+public sealed class NotesShowResult
+{
+    public NoteScopeInfo Scope { get; init; } = new();
+    public bool IncludesInherited { get; init; }
+    public List<NoteListItem> Notes { get; init; } = [];
+}
+
+public sealed class NoteListItem
+{
+    public string? Ref { get; init; }
+    public NoteScopeInfo Scope { get; init; } = new();
+    public int Id { get; init; }
+    public string Summary { get; init; } = string.Empty;
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+
+    public int Chars { get; init; }
+    public DateTimeOffset? CreatedAtUtc { get; init; }
+    public DateTimeOffset? UpdatedAtUtc { get; init; }
+}
+
+public sealed class NoteScopeInfo
+{
+    public string Kind { get; init; } = "global";
+    public string? ClusterUrl { get; init; }
+    public string? Cluster { get; init; }
+    public string? Database { get; init; }
+    public string? Table { get; init; }
+}

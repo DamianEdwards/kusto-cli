@@ -423,7 +423,7 @@ public sealed class TableOfflineDataManager(
             {
                 return new CliOutput
                 {
-                    Message = AppendNotesKept($"No offline data found for table '{tableName}'.", hasTableNotes, tableName)
+                    Message = AppendNotesKept($"No offline data found for table '{tableName}'.", hasTableNotes, tableName, normalizedClusterUrl, database)
                 };
             }
 
@@ -431,7 +431,7 @@ public sealed class TableOfflineDataManager(
             await PersistOrDeleteAsync(config, entry, cancellationToken);
             return new CliOutput
             {
-                Message = AppendNotesKept($"Cleared offline data for table '{tableName}'.", hasTableNotes, tableName)
+                Message = AppendNotesKept($"Cleared offline data for table '{tableName}'.", hasTableNotes, tableName, normalizedClusterUrl, database)
             };
         }
 
@@ -453,7 +453,7 @@ public sealed class TableOfflineDataManager(
         };
     }
 
-    private static string AppendNotesKept(string message, bool notesExist, string? tableName = null)
+    private static string AppendNotesKept(string message, bool notesExist, string? tableName = null, string? clusterUrl = null, string? database = null)
     {
         if (!notesExist)
         {
@@ -461,8 +461,8 @@ public sealed class TableOfflineDataManager(
         }
 
         return tableName is null
-            ? $"{message} Saved notes were kept; use 'kusto table notes --clear' to remove them."
-            : $"{message} Saved notes for table '{tableName}' were kept; use 'kusto table notes {tableName} --clear' to remove them.";
+            ? $"{message} Saved notes were kept; use 'kusto notes clear' or 'kusto notes purge' to remove them."
+            : $"{message} Saved notes for table '{tableName}' were kept; use 'kusto notes clear --cluster {clusterUrl} --database {database} --table {tableName}' to remove them.";
     }
 
     private async Task<HashSet<string>> GetLiveTablesAsync(

@@ -10,7 +10,9 @@ public sealed class OutputFormatter : IOutputFormatter
     {
         return format switch
         {
-            OutputFormat.Json => JsonSerializer.Serialize(output, KustoJsonSerializerContext.Default.CliOutput),
+            OutputFormat.Json => output.JsonPayload is { } payload
+                ? payload.Serialize()
+                : JsonSerializer.Serialize(output, KustoJsonSerializerContext.Default.CliOutput),
             OutputFormat.Markdown => FormatMarkdown(output),
             OutputFormat.Csv => FormatCsv(output),
             _ => FormatHuman(output)
@@ -89,8 +91,18 @@ public sealed class OutputFormatter : IOutputFormatter
 
             foreach (var row in output.Table.Rows)
             {
-                buffer.AppendLine($"| {string.Join(" | ", row.Select(value => EscapeMarkdown(value ?? string.Empty)))} |");
+                buffer.AppendLine($"| {string.Join(" | ", row.Select(value => EscapeMarkdownCell(value ?? string.Empty)))} |");
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(output.Footer))
+        {
+            if (buffer.Length > 0)
+            {
+                buffer.AppendLine();
+            }
+
+            buffer.AppendLine(output.Footer);
         }
 
         if (output.Visualization is not null)
@@ -329,6 +341,11 @@ public sealed class OutputFormatter : IOutputFormatter
             AppendHumanSection(buffer, FormatHumanVisualizationSection(output.Visualization, output.ChartHint, output.ChartMessage, availableWidth));
         }
 
+        if (!string.IsNullOrWhiteSpace(output.Footer))
+        {
+            AppendHumanSection(buffer, output.Footer);
+        }
+
         return buffer.ToString().TrimEnd();
     }
 
@@ -381,6 +398,12 @@ public sealed class OutputFormatter : IOutputFormatter
     private static string EscapeMarkdown(string value)
     {
         return value.Replace("|", "\\|", StringComparison.Ordinal);
+    }
+
+    private static string EscapeMarkdownCell(string value)
+    {
+        // Line breaks would end the markdown table row, so keep multi-line values (such as notes) in one cell.
+        return EscapeMarkdown(value).ReplaceLineEndings("<br>");
     }
 
     private static string? Join(IReadOnlyList<string>? values)

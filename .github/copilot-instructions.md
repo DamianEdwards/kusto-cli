@@ -21,12 +21,12 @@ There is no separate lint command configured in this repository.
 
 ### 1) CLI composition and command wiring
 - `src/Kusto.Cli/Program.cs` is the minimal entry point: it builds the root command via `CommandFactory.CreateRootCommand()` and invokes parsing/execution.
-- `src/Kusto.Cli/CommandFactory.cs` defines the entire command surface (`cluster`, `database`, `table`, `query`) and binds each action through `CliRunner.RunAsync(...)`.
+- `src/Kusto.Cli/CommandFactory.cs` defines the command surface (`cluster`, `database`, `table`, `query`) and binds each action through `CliRunner.RunAsync(...)`; `src/Kusto.Cli/NotesCommands.cs` builds the `notes` group (alias `note`) and its scope-resolution rules, and `MaintenanceCommands.cs` builds `config`/`update`/`completions`.
 
 ### 2) Runtime composition and execution flow
 - `src/Kusto.Cli/CliRunner.cs` is the command execution wrapper: it parses common options (`--format`, `--log-level`), constructs runtime dependencies, formats output, and centralizes error handling.
-- `CliRunner.CreateRuntime(...)` wires `FileConfigStore`, `KustoConnectionResolver`, `AzureTokenProvider`, `KustoHttpService`, `OfflineTableDataStore`, `FileNotesStore`, `TableSchemaProvider`, `TableOfflineDataManager`, the confirmation prompt, and `OutputFormatter` into a `CliRuntime`.
-- `src/Kusto.Cli/Contracts.cs` defines the core interfaces (`IConfigStore`, `IKustoService`, `IKustoConnectionResolver`, `ITableSchemaProvider`, `ITableOfflineDataManager`, `INotesStore`, `IConfirmationPrompt`, `IOutputFormatter`) and the `CliRuntime` container.
+- `CliRunner.CreateRuntime(...)` wires `FileConfigStore`, `KustoConnectionResolver`, `AzureTokenProvider`, `KustoHttpService`, `OfflineTableDataStore`, `FileNotesStore`, `TableSchemaProvider`, `TableOfflineDataManager`, `NotesManager`, the confirmation prompt, and `OutputFormatter` into a `CliRuntime`.
+- `src/Kusto.Cli/Contracts.cs` defines the core interfaces (`IConfigStore`, `IKustoService`, `IKustoConnectionResolver`, `ITableSchemaProvider`, `ITableOfflineDataManager`, `INotesStore`, `INotesManager`, `IConfirmationPrompt`, `IOutputFormatter`) and the `CliRuntime` container.
 
 ### 3) Data/config and connection resolution
 - `src/Kusto.Cli/FileConfigStore.cs` persists config to `%USERPROFILE%\.kusto\config.json` (or `KUSTO_CONFIG_PATH` override).
@@ -35,6 +35,7 @@ There is no separate lint command configured in this repository.
 - `src/Kusto.Cli/OfflineTableDataStore.cs` persists offline table data per normalized cluster/database in the schema-cache directory; entries hold cached schema JSON only. The legacy `DatabaseSchemaCacheEntry.TableNotes` field is read for migration and v1 import but never written.
 - `src/Kusto.Cli/TableSchemaProvider.cs` reads/refreshes cached schema data for `table show`, while `src/Kusto.Cli/TableOfflineDataManager.cs` owns `table notes` and offline-data import/export/purge/clear flows.
 - `src/Kusto.Cli/FileNotesStore.cs` (`INotesStore`) persists user-authored notes in `<app home>/notes.json` (`AppPaths.GetNotesPath()`, `KUSTO_NOTES_PATH` override). Notes are scoped global/cluster/database/table (`NoteScope`, `NotesDocument` in `NotesModels.cs`). Reads are lock-free; writes take `notes.json.lock` and replace the file atomically. First access migrates legacy schema-cache table notes (backup file + `migrations` marker as commit point).
+- `src/Kusto.Cli/NotesManager.cs` (`INotesManager`) implements `notes list/show/add/update/delete/clear/purge/export/import` on top of `INotesStore`, plus the inline-notes and inherited-notes pointer helpers used by `cluster show`, `database show`, and `table show`. `src/Kusto.Cli/NoteReferences.cs` formats/parses compact refs (`global#1`, `<cluster>[/<db>[/<table>]]#<n>`, cluster = saved name else host) and resolves cluster names/URLs/hosts without applying defaults.
 
 ### 4) Kusto transport layer
 - `src/Kusto.Cli/KustoHttpService.cs` calls Kusto REST endpoints:
@@ -46,6 +47,7 @@ There is no separate lint command configured in this repository.
 ### 5) Output and logging pipeline
 - `src/Kusto.Cli/OutputFormatter.cs` supports `human`, `json`, and `markdown` output; human output now uses Hex1b-backed rendering plus text-table formatting for static terminal output.
 - Query result tables are flagged with `CliOutput.IsQueryResultTable` for query-specific table styling/alignment.
+- `CliOutput.Footer` renders after the table in human/markdown output. `CliOutput.JsonPayload` (`CliJsonPayload.Create(value, KustoJsonSerializerContext.Default.X)`) replaces the default JSON shape for `--format json`; register payload types in `KustoJsonSerializerContext` to stay AOT-safe.
 - `src/Kusto.Cli/Logging.cs` configures always-on file logging (`%TEMP%\kusto\kusto.log`) and optional stderr logging when `--log-level` is explicitly set.
 - `src/Kusto.Cli/KustoConsoleFormatter.cs` and `src/Kusto.Cli/ConsoleStyling.cs` apply console styling (light-gray logs, red errors, ANSI-aware behavior).
 - `src/Kusto.Cli/Hints.cs`: command handlers add `CliHint`s to `CliRuntime.Hints` (`HintCollector`); on success only, `CliRunner.RunAsync` emits at most 2 to stderr (prefix `kusto hint: `) after stdout and before the update notice. Hints are on by default (`KUSTO_HINTS` env wins over `"hints"` in config.json), throttled per (hint id, scope) via best-effort `<app home>/hint-state.json`, and must be computed from local state only. Never write hints to stdout.
@@ -91,10 +93,13 @@ There is no separate lint command configured in this repository.
 6. **Offline table data is keyed by normalized cluster URL + database**
    - Reuse the schema-cache directory and normalize cluster URLs before persisting or looking up offline table data.
    - `table show` should render table metadata in `Properties`, column details in `Table`, and surface stored notes in the text output.
-   - Table notes are stored per table with sequential IDs derived from list order; do not invent separate GUID-style note identifiers.
+   - Notes are stored per scope (global/cluster/database/table) with sequential IDs derived from list order; do not invent separate GUID-style note identifiers. Refs (`<scope>#<n>`) are positional and shift after deletes.
+   - Note read commands (`notes list`, `notes show` without a ref) never apply configured default cluster/database. Write commands (`notes add`, `notes clear`) require an explicit scope option; the narrowest option picks the scope and missing ancestors fall back to defaults.
+   - Keep note listings bounded (default `--take 50`, one-line summaries, truncation footer and JSON `total`/`returned`/`truncated`).
 
 7. **Destructive offline-data actions must confirm unless forced**
-   - `table notes --clear`, `table --purge-offline-data`, and `table --clear-offline-data` should prompt unless `--force` is supplied.
+   - `notes clear`, `notes purge`, `table notes --clear`, `table --purge-offline-data`, and `table --clear-offline-data` should prompt unless `--force` is supplied.
+   - `notes purge` only removes database/table notes whose database or table is missing on a reachable cluster; unreachable clusters are skipped and reported, and cluster/global notes are never purged. Offline-data clear/purge never removes notes.
    - Keep destructive-operation prompts explicit and route behavior through the confirmation prompt abstraction rather than ad-hoc console reads in command handlers.
 
 8. **Chart compatibility rules are centralized**

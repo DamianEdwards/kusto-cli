@@ -222,6 +222,12 @@ public static class CliRunner
             notesStore,
             loggerFactory.CreateLogger<TableOfflineDataManager>());
         var confirmationPrompt = new ConsoleConfirmationPrompt(Console.In, stderrWriter ?? Console.Error);
+        var notesManager = new NotesManager(
+            notesStore,
+            kustoService,
+            confirmationPrompt,
+            stderrWriter ?? Console.Error,
+            loggerFactory.CreateLogger<NotesManager>());
         var formatter = new OutputFormatter();
 
         return new CliRuntime(
@@ -235,6 +241,7 @@ public static class CliRunner
             tableSchemaProvider,
             tableOfflineDataManager,
             notesStore,
+            notesManager,
             confirmationPrompt,
             formatter,
             metadataHttpClient)
