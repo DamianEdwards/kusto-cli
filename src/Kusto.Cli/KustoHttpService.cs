@@ -399,6 +399,10 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         var detail = ExtractActionableDetail(responseBody);
         var targetContext = CreateTargetContext(cluster.Url, database);
         var isTimeoutStatus = statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout;
+        if (statusCode == HttpStatusCode.BadRequest && TryCreateLimitError(responseBody) is { } limitMessage)
+        {
+            return limitMessage;
+        }
         if (isTimeoutStatus || (statusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && LooksLikeTimeout(detail)))
         {
             return string.IsNullOrWhiteSpace(detail)
@@ -422,6 +426,35 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     // "timeout" also matches identifiers such as a ConnectTimeout column in unrelated errors.
     private static bool LooksLikeTimeout(string? text)
         => text is not null && text.Contains("timed out", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Kusto rejects some over-limit queries with HTTP 400, as text ("LimitsExceeded: Request is invalid ...") or as a
+    /// OneApiError JSON body. Those get the same limit advice as limits reported inside a result stream.
+    /// </summary>
+    private static string? TryCreateLimitError(string responseBody)
+    {
+        const string LimitsPrefix = "LimitsExceeded:";
+        var trimmed = responseBody?.TrimStart() ?? string.Empty;
+        KustoInlineError? error = null;
+        if (trimmed.StartsWith(LimitsPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            error = new KustoInlineError("LimitsExceeded", ExtractActionableDetail(trimmed[LimitsPrefix.Length..]), null, null);
+        }
+        else if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(trimmed);
+                error = KustoExecutionErrors.Find(document.RootElement);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        return KustoExecutionErrors.IsLimit(error) ? KustoExecutionErrors.CreateRequestLimitMessage(error) : null;
+    }
 
     private static string CreateAccessDeniedError(ResolvedCluster cluster)
     {

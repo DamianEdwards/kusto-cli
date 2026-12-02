@@ -40,6 +40,15 @@ internal static class KustoExecutionErrors
     public static UserFacingException CreateException(KustoInlineError? error)
         => new(CreateMessage(error));
 
+    /// <summary>Message for a request Kusto rejected outright (non-200) because of a query limit; no results were returned.</summary>
+    public static string CreateRequestLimitMessage(KustoInlineError? error)
+    {
+        var detail = FormatDetail(error);
+        return detail is null
+            ? $"Kusto stopped the query because it exceeded a query limit. {LimitGuidance}"
+            : $"Kusto stopped the query because it exceeded a query limit: {detail} {LimitGuidance}";
+    }
+
     public static string CreateMessage(KustoInlineError? error)
     {
         var detail = FormatDetail(error);

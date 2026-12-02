@@ -1066,6 +1066,45 @@ public sealed class KustoHttpServiceTests
         Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("LimitsExceeded: Request is invalid and cannot be executed.\r\nError details:\r\nClientRequestId='test'", "exceeded a query limit: LimitsExceeded. Return less data")]
+    [InlineData("LimitsExceeded: Request is invalid and cannot be executed.\nQuery execution has exceeded the allowed limits (80DA0007): low memory condition (E_LOW_MEMORY_CONDITION).", "exceeded a query limit: LimitsExceeded: Query execution has exceeded the allowed limits (80DA0007): low memory condition (E_LOW_MEMORY_CONDITION).")]
+    [InlineData("""{ "error": { "code": "LimitsExceeded", "message": "Request is invalid and cannot be executed.", "@message": "Query execution has exceeded the allowed limits (80DA0003): too many records (E_QUERY_RESULT_SET_TOO_LARGE).", "@permanent": true } }""", "exceeded a query limit: LimitsExceeded: Query execution has exceeded")]
+    public async Task ExecuteQueryAsync_OnBadRequestLimitsExceeded_UsesLimitGuidance(string body, string expected)
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent(body)
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None));
+
+        Assert.StartsWith("Kusto stopped the query because it exceeded a query limit", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
+        Assert.EndsWith(KustoExecutionErrors.LimitGuidance, exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClientRequestId", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("400", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnOtherBadRequest_KeepsRejectionMessage()
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("Semantic error: 'Foo' could not be resolved.")
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None));
+
+        Assert.Equal("Kusto rejected the query or command: Semantic error: 'Foo' could not be resolved.", exception.Message);
+    }
+
     [Fact]
     public async Task ExecuteQueryAsync_BadRequestMentioningTimeoutColumn_IsNotReportedAsTimeout()
     {

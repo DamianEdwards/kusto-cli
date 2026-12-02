@@ -164,6 +164,26 @@ public sealed class NotesManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task LongSnippets_SkipTheSizeWarningButKeepTheLimit()
+    {
+        var stderr = new StringWriter();
+        var env = CreateEnvironment(standardError: stderr);
+        var database = NoteScope.ForDatabase(HelpUrl, "Samples");
+        string Snippet(int length) => "let big = StormEvents | where State in (" + new string(' ', length) + "'TEXAS');";
+
+        await env.Manager.AddSnippetAsync(_config, database, "big", Snippet(NotesManager.LongNoteWarningThreshold), default);
+        await env.Manager.UpdateAsync(_config, new NoteReference(database, 1), Snippet(NotesManager.LongNoteWarningThreshold + 100), null, default);
+        Assert.Equal(string.Empty, stderr.ToString());
+
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            env.Manager.AddSnippetAsync(_config, database, "huge", Snippet(NotesManager.MaxNoteLength), default));
+
+        await env.Manager.AddAsync(_config, database, "Short note", default);
+        await env.Manager.UpdateAsync(_config, new NoteReference(database, 2), new string('x', NotesManager.LongNoteWarningThreshold + 1), null, default);
+        Assert.Contains("Long notes cost context", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AddAsync_WarnsWhenTextLooksLikeACorrectionButStillSaves()
     {
         var stderr = new StringWriter();

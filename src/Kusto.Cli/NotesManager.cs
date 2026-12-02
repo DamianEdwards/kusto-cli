@@ -234,7 +234,7 @@ public sealed class NotesManager(
     public async Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, string? description, CancellationToken cancellationToken)
     {
         var snippetName = KqlSnippets.ValidateName(name);
-        var normalizedText = ValidateNoteText(text);
+        var normalizedText = ValidateNoteText(text, warnIfLong: false);
         var normalizedDescription = KqlSnippets.ValidateDescription(description);
         KqlSnippets.ValidateText(normalizedText);
         var now = _timeProvider.GetUtcNow();
@@ -306,7 +306,7 @@ public sealed class NotesManager(
             throw new UserFacingException("Provide replacement note text, --description, or both.");
         }
 
-        var normalizedText = text is null ? null : ValidateNoteText(text);
+        var normalizedText = text is null ? null : ValidateNoteText(text, warnIfLong: false);
         var normalizedDescription = KqlSnippets.ValidateDescription(description);
         var now = _timeProvider.GetUtcNow();
         var updated = await _notesStore.UpdateAsync(config, document =>
@@ -337,6 +337,11 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, reference.Scope, reference.Id);
+        if (normalizedText is not null && !updated.IsKqlSnippet)
+        {
+            WarnIfLong(normalizedText);
+        }
+
         if (normalizedText is not null && updated.IsKqlSnippet && NoteGuidance.HasDateTimeLiteral(normalizedText))
         {
             _standardError.WriteLine(NoteGuidance.FixedDatesWarning);
@@ -716,7 +721,7 @@ public sealed class NotesManager(
         return chain;
     }
 
-    private string ValidateNoteText(string text)
+    private string ValidateNoteText(string text, bool warnIfLong = true)
     {
         var trimmed = text?.Trim() ?? string.Empty;
         if (trimmed.Length == 0)
@@ -730,13 +735,22 @@ public sealed class NotesManager(
                 $"Notes are limited to {MaxNoteLength.ToString("N0", CultureInfo.InvariantCulture)} characters; this one has {trimmed.Length.ToString("N0", CultureInfo.InvariantCulture)}. Split it into smaller, focused notes.");
         }
 
-        if (trimmed.Length > LongNoteWarningThreshold)
+        if (warnIfLong)
         {
-            _standardError.WriteLine(
-                $"kusto: warning: This note is {trimmed.Length.ToString("N0", CultureInfo.InvariantCulture)} characters. Long notes cost context in every future session; consider splitting into focused notes.");
+            WarnIfLong(trimmed);
         }
 
         return trimmed;
+    }
+
+    // Not used for KQL snippets: a reusable base query is meant to be long, and splitting it doesn't help.
+    private void WarnIfLong(string text)
+    {
+        if (text.Length > LongNoteWarningThreshold)
+        {
+            _standardError.WriteLine(
+                $"kusto: warning: This note is {text.Length.ToString("N0", CultureInfo.InvariantCulture)} characters. Long notes cost context in every future session; consider splitting into focused notes.");
+        }
     }
 
     private static NoteEntry FindNote(KustoConfig config, NotesDocument document, NoteReference reference)
