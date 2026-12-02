@@ -261,6 +261,30 @@ public sealed class TableOfflineDataManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ClearOfflineDataAsync_AfterSwitchingCacheDirectory_MigratesTheNewDirectoryFirst()
+    {
+        var (manager, notesStore, config) = CreateEnvironment("multi");
+        var first = CreateSchemaEntry(Database, "StormEvents");
+        first.TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["First directory note"] };
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(CacheDirectory("multi"), first);
+        _ = await notesStore.ReadAsync(config, CancellationToken.None);
+
+        var secondDirectory = Path.Combine(_root, "multi", "cache2");
+        var second = CreateSchemaEntry("Other", "Logs");
+        second.TableNotes = new Dictionary<string, List<string>> { ["Logs"] = ["Second directory note"] };
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(secondDirectory, second);
+        config.SchemaCache!.Path = secondDirectory;
+
+        await manager.ClearOfflineDataAsync(config, null, null, null, CancellationToken.None);
+
+        var document = await notesStore.ReadAsync(config, CancellationToken.None);
+        Assert.Equal(["First directory note"], document.GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")).Select(note => note.Text));
+        Assert.Equal(["Second directory note"], document.GetNotes(NoteScope.ForTable(ClusterUrl, "Other", "Logs")).Select(note => note.Text));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(_root, "multi", "home"), "notes-migration-backup-*.json").Length);
+        Assert.Empty(Directory.GetFiles(secondDirectory, "*.json"));
+    }
+
+    [Fact]
     public async Task ClearTableNotesAsync_WithoutTable_ClearsOnlyTableScopes()
     {
         var (manager, notesStore, config) = CreateEnvironment("a");

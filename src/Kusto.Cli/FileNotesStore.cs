@@ -56,7 +56,7 @@ public sealed class FileNotesStore : INotesStore
             return new NotesDocument();
         }
 
-        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!))
+        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!, config))
         {
             return loaded.Document!;
         }
@@ -121,7 +121,7 @@ public sealed class FileNotesStore : INotesStore
     public async Task<NotesDocument> EnsureMigratedAsync(KustoConfig config, CancellationToken cancellationToken)
     {
         var loaded = await LoadAsync(cancellationToken);
-        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!))
+        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!, config))
         {
             return loaded.Document!;
         }
@@ -138,7 +138,7 @@ public sealed class FileNotesStore : INotesStore
 
         // Lock and write failures propagate: the caller must not touch the schema cache until notes are safe.
         var (document, _) = await UpdateCoreAsync<bool>(config, update: null, cancellationToken);
-        if (!HasMigrationMarker(document))
+        if (!HasMigrationMarker(document, config))
         {
             throw new UserFacingException(
                 $"Table notes saved by an earlier kusto version couldn't be moved into '{NotesPath}', so the offline data that holds them was left unchanged. Check that the notes file and its folder are readable and writable, then try again.");
@@ -174,7 +174,7 @@ public sealed class FileNotesStore : INotesStore
             return (document, default!);
         }
 
-        if (!HasMigrationMarker(document))
+        if (!HasMigrationMarker(document, config))
         {
             var migration = await PrepareMigrationAsync(config, document, cancellationToken);
             if (migration is not null)
@@ -206,8 +206,42 @@ public sealed class FileNotesStore : INotesStore
         return (document, result);
     }
 
-    private static bool HasMigrationMarker(NotesDocument document)
-        => document.Migrations.Contains(SchemaCacheTableNotesMigration, StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether legacy notes in the active schema-cache directory were migrated. Markers are per directory
+    /// (<c>schema-cache-table-notes:&lt;dir&gt;</c>), so switching cache directories migrates the new one too. A bare
+    /// marker from older builds only covers the default cache directory. When the cache directory can't be resolved,
+    /// its notes can't be read either, so there's nothing to migrate.
+    /// </summary>
+    private bool HasMigrationMarker(NotesDocument document, KustoConfig config)
+    {
+        string cacheDirectory;
+        try
+        {
+            cacheDirectory = NormalizeCacheDirectory(_legacyStore.ResolveCacheDirectory(config));
+        }
+        catch (UserFacingException)
+        {
+            return true;
+        }
+
+        if (document.Migrations.Contains(GetMigrationMarker(cacheDirectory), StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        return document.Migrations.Contains(SchemaCacheTableNotesMigration, StringComparer.OrdinalIgnoreCase) &&
+            _legacyStore.TryResolveDefaultCacheDirectory() is { } defaultDirectory &&
+            string.Equals(NormalizeCacheDirectory(defaultDirectory), cacheDirectory, StringComparison.Ordinal);
+    }
+
+    internal static string GetMigrationMarker(string normalizedCacheDirectory)
+        => $"{SchemaCacheTableNotesMigration}:{normalizedCacheDirectory}";
+
+    internal static string NormalizeCacheDirectory(string directory)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? full.ToLowerInvariant() : full;
+    }
 
     private async Task<LoadResult> LoadAsync(CancellationToken cancellationToken)
     {
@@ -268,7 +302,7 @@ public sealed class FileNotesStore : INotesStore
         document.Migrations = (document.Migrations ?? [])
             .Where(migration => !string.IsNullOrWhiteSpace(migration))
             .Select(migration => migration.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
         var normalizedScopes = new List<NoteScopeEntry>();
@@ -318,8 +352,10 @@ public sealed class FileNotesStore : INotesStore
         CancellationToken cancellationToken)
     {
         IReadOnlyList<DatabaseSchemaCacheEntry> entries;
+        string cacheDirectory;
         try
         {
+            cacheDirectory = NormalizeCacheDirectory(_legacyStore.ResolveCacheDirectory(config));
             entries = await _legacyStore.ReadAllEntriesAsync(config, cancellationToken);
         }
         catch (Exception ex) when (ex is UserFacingException or IOException or UnauthorizedAccessException)
@@ -357,7 +393,7 @@ public sealed class FileNotesStore : INotesStore
             MergeLegacyNotes(document, legacyEntries);
         }
 
-        document.Migrations.Add(SchemaCacheTableNotesMigration);
+        document.Migrations.Add(GetMigrationMarker(cacheDirectory));
         return new MigrationResult(legacyEntries, legacyNoteCount, backupPath);
     }
 

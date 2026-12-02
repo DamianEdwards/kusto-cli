@@ -14,6 +14,22 @@ public sealed class OfflineTableDataStore(
     private readonly SchemaCacheSettingsResolver _settingsResolver = settingsResolver;
     private readonly ILogger<OfflineTableDataStore> _logger = logger;
 
+    /// <summary>The active cache directory (config and environment applied), as a full path.</summary>
+    public string ResolveCacheDirectory(KustoConfig config) => _settingsResolver.ResolveCacheDirectory(config);
+
+    /// <summary>The platform default cache directory, or null when it can't be determined.</summary>
+    public string? TryResolveDefaultCacheDirectory()
+    {
+        try
+        {
+            return _settingsResolver.ResolveDefaultCacheDirectoryPath();
+        }
+        catch (Exception ex) when (ex is UserFacingException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     public async Task<DatabaseSchemaCacheEntry?> TryReadEntryAsync(
         KustoConfig config,
         string clusterUrl,

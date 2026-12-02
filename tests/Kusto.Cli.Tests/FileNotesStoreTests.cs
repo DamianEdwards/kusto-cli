@@ -25,7 +25,7 @@ public sealed class FileNotesStoreTests : IDisposable
 
         var document = await store.ReadAsync(config, CancellationToken.None);
 
-        Assert.Contains(FileNotesStore.SchemaCacheTableNotesMigration, document.Migrations);
+        Assert.Contains(MarkerFor(CacheDirectory), document.Migrations);
         Assert.Equal(
             ["First", "Second"],
             document.GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")).Select(note => note.Text));
@@ -36,7 +36,7 @@ public sealed class FileNotesStoreTests : IDisposable
 
         // Persisted with the marker as the commit point.
         var persisted = JsonSerializer.Deserialize(await File.ReadAllTextAsync(NotesPath), KustoJsonSerializerContext.Default.NotesDocument)!;
-        Assert.Contains(FileNotesStore.SchemaCacheTableNotesMigration, persisted.Migrations);
+        Assert.Contains(MarkerFor(CacheDirectory), persisted.Migrations);
         Assert.Equal(3, persisted.CountNotes());
 
         // Backup in the v1 export shape that table --import-offline-data accepts.
@@ -112,7 +112,7 @@ public sealed class FileNotesStoreTests : IDisposable
         stopwatch.Stop();
 
         Assert.Equal(3, view.CountNotes());
-        Assert.DoesNotContain(FileNotesStore.SchemaCacheTableNotesMigration, view.Migrations);
+        Assert.DoesNotContain(MarkerFor(CacheDirectory), view.Migrations);
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"Read took {stopwatch.Elapsed}.");
 
         // Writes still fail with an actionable message.
@@ -123,7 +123,7 @@ public sealed class FileNotesStoreTests : IDisposable
         // Once the location is writable, the next read migrates for real.
         File.Delete(HomeDirectory);
         var migrated = await NotesTestSupport.CreateStore(NotesPath).ReadAsync(config, CancellationToken.None);
-        Assert.Contains(FileNotesStore.SchemaCacheTableNotesMigration, migrated.Migrations);
+        Assert.Contains(MarkerFor(CacheDirectory), migrated.Migrations);
         Assert.True(File.Exists(NotesPath));
     }
 
@@ -296,6 +296,31 @@ public sealed class FileNotesStoreTests : IDisposable
         Assert.Equal("Samples", scope.Database);
         Assert.Equal(["one", "two"], scope.Notes.Select(note => note.Text));
     }
+
+    [Fact]
+    public async Task BareMarkerFromOlderBuilds_CoversOnlyTheDefaultCacheDirectory()
+    {
+        var resolver = new SchemaCacheSettingsResolver(
+            name => name == "XDG_CACHE_HOME" ? Path.Combine(_root, "xdg") : null,
+            _ => Path.Combine(_root, "appdata"),
+            () => Path.Combine(_root, "userhome"));
+        var defaultDirectory = resolver.ResolveDefaultCacheDirectoryPath();
+        Directory.CreateDirectory(HomeDirectory);
+        var bare = new NotesDocument { Migrations = [FileNotesStore.SchemaCacheTableNotesMigration] };
+        await File.WriteAllTextAsync(NotesPath, JsonSerializer.Serialize(bare, KustoJsonSerializerContext.Default.NotesDocument));
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(defaultDirectory, CreateLegacyEntry(Database, "", ("StormEvents", ["Already migrated"])));
+        await WriteLegacyEntriesAsync();
+
+        var atDefault = await NotesTestSupport.CreateStore(NotesPath, resolver).ReadAsync(new KustoConfig(), CancellationToken.None);
+        var atCustom = await NotesTestSupport.CreateStore(NotesPath, resolver).ReadAsync(CreateConfig(), CancellationToken.None);
+
+        Assert.Equal(0, atDefault.CountNotes());
+        Assert.Equal(3, atCustom.CountNotes());
+        Assert.Contains(MarkerFor(CacheDirectory), atCustom.Migrations);
+    }
+
+    private static string MarkerFor(string cacheDirectory)
+        => FileNotesStore.GetMigrationMarker(FileNotesStore.NormalizeCacheDirectory(cacheDirectory));
 
     private KustoConfig CreateConfig()
         => new() { SchemaCache = new SchemaCacheConfig { Enabled = true, Path = CacheDirectory } };

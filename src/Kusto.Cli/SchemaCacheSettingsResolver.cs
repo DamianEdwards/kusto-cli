@@ -44,6 +44,9 @@ public sealed class SchemaCacheSettingsResolver(
         return ResolveCacheDirectory(cacheConfig);
     }
 
+    /// <summary>The platform default cache directory (ignoring config and environment overrides), as a full path.</summary>
+    public string ResolveDefaultCacheDirectoryPath() => Path.GetFullPath(ResolveDefaultCacheDirectory());
+
     private bool ResolveEnabled(bool configuredEnabled)
     {
         var value = _getEnvironmentVariable(CacheEnabledEnvironmentVariable);
