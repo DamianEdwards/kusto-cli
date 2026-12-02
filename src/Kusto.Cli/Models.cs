@@ -251,8 +251,17 @@ public sealed class SchemaCacheOverride
 
 public sealed class OfflineTableDataExport
 {
+    /// <summary>
+    /// Version 1 carries notes in <see cref="DatabaseSchemaCacheEntry.TableNotes"/>; version 2 carries
+    /// schema-only entries plus the full <see cref="Notes"/> document.
+    /// </summary>
+    public const int CurrentFormatVersion = 2;
+
     public int FormatVersion { get; set; } = 1;
     public List<DatabaseSchemaCacheEntry> Entries { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NotesDocument? Notes { get; set; }
 }
 
 public sealed class ResolvedCluster(string? name, string url, ClusterAuthentication? authentication = null)
@@ -338,7 +347,14 @@ public sealed class DatabaseSchemaCacheEntry
     public DateTimeOffset CachedAtUtc { get; set; }
     public string? SchemaVersion { get; set; }
     public string SchemaJson { get; set; } = string.Empty;
-    public Dictionary<string, List<string>> TableNotes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Legacy: table notes stored in the schema cache by earlier versions. Only read for migration into
+    /// <see cref="INotesStore"/> and for importing format-version-1 offline data exports; never written to
+    /// the cache. Remove in a later release.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<string>>? TableNotes { get; set; }
 }
 
 internal enum QueryChartKind

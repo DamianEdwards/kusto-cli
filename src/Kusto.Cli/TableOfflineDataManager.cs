@@ -7,11 +7,15 @@ namespace Kusto.Cli;
 public sealed class TableOfflineDataManager(
     IKustoService kustoService,
     OfflineTableDataStore offlineTableDataStore,
-    ILogger<TableOfflineDataManager> logger) : ITableOfflineDataManager
+    INotesStore notesStore,
+    ILogger<TableOfflineDataManager> logger,
+    TimeProvider? timeProvider = null) : ITableOfflineDataManager
 {
     private readonly IKustoService _kustoService = kustoService;
     private readonly OfflineTableDataStore _offlineTableDataStore = offlineTableDataStore;
+    private readonly INotesStore _notesStore = notesStore;
     private readonly ILogger<TableOfflineDataManager> _logger = logger;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<CliOutput> ShowTableNotesAsync(
         KustoConfig config,
@@ -21,8 +25,8 @@ public sealed class TableOfflineDataManager(
         int? noteId,
         CancellationToken cancellationToken)
     {
-        var entry = await _offlineTableDataStore.TryReadEntryAsync(config, clusterUrl, database, cancellationToken);
-        var notes = GetNotes(entry, tableName);
+        var document = await _notesStore.ReadAsync(config, cancellationToken);
+        var notes = document.GetNotes(NoteScope.ForTable(clusterUrl, database, tableName));
 
         if (noteId is int id)
         {
@@ -34,7 +38,7 @@ public sealed class TableOfflineDataManager(
 
             return new CliOutput
             {
-                Table = BuildNotesTable([(id, notes[id - 1])])
+                Table = BuildNotesTable([(id, notes[id - 1].Text)])
             };
         }
 
@@ -48,7 +52,7 @@ public sealed class TableOfflineDataManager(
 
         return new CliOutput
         {
-            Table = BuildNotesTable(notes.Select((note, index) => (index + 1, note)))
+            Table = BuildNotesTable(notes.Select((note, index) => (index + 1, note.Text)))
         };
     }
 
@@ -65,22 +69,23 @@ public sealed class TableOfflineDataManager(
             throw new UserFacingException("The --add value cannot be empty.");
         }
 
-        var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(clusterUrl);
-        var entry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database, cancellationToken) ??
-            CreateEmptyEntry(normalizedClusterUrl, database);
-
-        if (!entry.TableNotes.TryGetValue(tableName, out var notes))
+        var scope = NoteScope.ForTable(clusterUrl, database, tableName);
+        var now = _timeProvider.GetUtcNow();
+        var noteCount = await _notesStore.UpdateAsync(config, document =>
         {
-            notes = [];
-            entry.TableNotes[tableName] = notes;
-        }
-
-        notes.Add(note.Trim());
-        await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken);
+            var entry = document.GetOrAddScope(scope);
+            entry.Notes.Add(new NoteEntry
+            {
+                Text = note.Trim(),
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            });
+            return entry.Notes.Count;
+        }, cancellationToken);
 
         return new CliOutput
         {
-            Message = $"Added note {notes.Count.ToString(CultureInfo.InvariantCulture)} for table '{tableName}'."
+            Message = $"Added note {noteCount.ToString(CultureInfo.InvariantCulture)} for table '{tableName}'."
         };
     }
 
@@ -94,21 +99,19 @@ public sealed class TableOfflineDataManager(
     {
         EnsurePositiveId(noteId, "--delete");
 
-        var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(clusterUrl);
-        var entry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database, cancellationToken);
-        var notes = GetNotes(entry, tableName);
-        if (noteId > notes.Count)
+        var scope = NoteScope.ForTable(clusterUrl, database, tableName);
+        await _notesStore.UpdateAsync(config, document =>
         {
-            throw new UserFacingException($"Note {noteId} was not found for table '{tableName}'.");
-        }
+            var entry = document.FindScope(scope);
+            if (entry is null || noteId > entry.Notes.Count)
+            {
+                throw new UserFacingException($"Note {noteId} was not found for table '{tableName}'.");
+            }
 
-        notes.RemoveAt(noteId - 1);
-        if (notes.Count == 0 && entry is not null)
-        {
-            entry.TableNotes.Remove(tableName);
-        }
+            entry.Notes.RemoveAt(noteId - 1);
+            return true;
+        }, cancellationToken);
 
-        await PersistOrDeleteAsync(config, entry, cancellationToken);
         return new CliOutput
         {
             Message = $"Deleted note {noteId.ToString(CultureInfo.InvariantCulture)} from table '{tableName}'."
@@ -124,10 +127,9 @@ public sealed class TableOfflineDataManager(
     {
         if (!string.IsNullOrWhiteSpace(tableName))
         {
-            var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(clusterUrl!);
-            var entry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database!, cancellationToken);
-            var notes = GetNotes(entry, tableName);
-            if (notes.Count == 0)
+            var scope = NoteScope.ForTable(clusterUrl!, database!, tableName);
+            var existing = (await _notesStore.ReadAsync(config, cancellationToken)).GetNotes(scope);
+            if (existing.Count == 0)
             {
                 return new CliOutput
                 {
@@ -135,22 +137,34 @@ public sealed class TableOfflineDataManager(
                 };
             }
 
-            entry!.TableNotes.Remove(tableName);
-            await PersistOrDeleteAsync(config, entry, cancellationToken);
+            var cleared = await _notesStore.UpdateAsync(config, document =>
+            {
+                var count = document.GetNotes(scope).Count;
+                document.RemoveScope(scope);
+                return count;
+            }, cancellationToken);
+
             return new CliOutput
             {
-                Message = $"Cleared {notes.Count.ToString(CultureInfo.InvariantCulture)} notes for table '{tableName}'."
+                Message = $"Cleared {cleared.ToString(CultureInfo.InvariantCulture)} notes for table '{tableName}'."
             };
         }
 
-        var entries = await _offlineTableDataStore.ReadAllEntriesAsync(config, cancellationToken);
-        var removedNotes = 0;
-        foreach (var entry in entries)
+        var current = await _notesStore.ReadAsync(config, cancellationToken);
+        if (!current.Scopes.Any(IsTableScope))
         {
-            removedNotes += entry.TableNotes.Values.Sum(notes => notes.Count);
-            entry.TableNotes.Clear();
-            await PersistOrDeleteAsync(config, entry, cancellationToken);
+            return new CliOutput
+            {
+                Message = "No table notes were found."
+            };
         }
+
+        var removedNotes = await _notesStore.UpdateAsync(config, document =>
+        {
+            var removed = document.Scopes.Where(IsTableScope).Sum(entry => entry.Notes.Count);
+            document.Scopes.RemoveAll(IsTableScope);
+            return removed;
+        }, cancellationToken);
 
         return new CliOutput
         {
@@ -172,15 +186,27 @@ public sealed class TableOfflineDataManager(
             Directory.CreateDirectory(directory);
         }
 
+        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
         var entries = await _offlineTableDataStore.ReadAllEntriesAsync(config, cancellationToken);
         var payload = new OfflineTableDataExport
         {
+            FormatVersion = OfflineTableDataExport.CurrentFormatVersion,
             Entries =
             [
                 .. entries
+                    .Where(entry => !string.IsNullOrWhiteSpace(entry.SchemaJson))
+                    .Select(entry =>
+                    {
+                        entry.TableNotes = null;
+                        return entry;
+                    })
                     .OrderBy(entry => entry.ClusterUrl, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(entry => entry.DatabaseName, StringComparer.OrdinalIgnoreCase)
-            ]
+            ],
+            Notes = new NotesDocument
+            {
+                Scopes = notesDocument.Scopes
+            }
         };
 
         await using var stream = File.Create(exportPath);
@@ -192,7 +218,7 @@ public sealed class TableOfflineDataManager(
 
         return new CliOutput
         {
-            Message = $"Exported {payload.Entries.Count.ToString(CultureInfo.InvariantCulture)} offline data entries to '{exportPath}'."
+            Message = $"Exported {payload.Entries.Count.ToString(CultureInfo.InvariantCulture)} offline data entries and {notesDocument.CountNotes().ToString(CultureInfo.InvariantCulture)} notes to '{exportPath}'."
         };
     }
 
@@ -207,42 +233,101 @@ public sealed class TableOfflineDataManager(
             throw new UserFacingException($"Offline data file '{importPath}' was not found.");
         }
 
-        await using var stream = File.OpenRead(importPath);
-        var payload = await JsonSerializer.DeserializeAsync(
-            stream,
-            KustoJsonSerializerContext.Default.OfflineTableDataExport,
-            cancellationToken);
+        OfflineTableDataExport? payload;
+        await using (var stream = File.OpenRead(importPath))
+        {
+            payload = await JsonSerializer.DeserializeAsync(
+                stream,
+                KustoJsonSerializerContext.Default.OfflineTableDataExport,
+                cancellationToken);
+        }
 
         if (payload is null)
         {
             throw new UserFacingException("The offline data import file is empty.");
         }
 
-        if (payload.FormatVersion != 1)
+        if (payload.FormatVersion is not (1 or 2))
         {
             throw new UserFacingException($"Offline data format version '{payload.FormatVersion}' is not supported.");
         }
 
         var entriesByKey = new Dictionary<string, DatabaseSchemaCacheEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in payload.Entries)
+        var importedNotes = new List<(NoteScope Scope, NoteEntry Note)>();
+        foreach (var entry in payload.Entries ?? [])
         {
             if (string.IsNullOrWhiteSpace(entry.ClusterUrl) || string.IsNullOrWhiteSpace(entry.DatabaseName))
             {
                 throw new UserFacingException("The offline data import file contains an entry without clusterUrl or databaseName.");
             }
 
+            var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(entry.ClusterUrl);
+            var databaseName = entry.DatabaseName.Trim();
+
+            if (payload.FormatVersion == 1)
+            {
+                foreach (var (tableName, notes) in OfflineTableDataStore.NormalizeLegacyNotes(entry.TableNotes))
+                {
+                    var scope = NoteScope.ForTable(normalizedClusterUrl, databaseName, tableName);
+                    importedNotes.AddRange(notes.Select(note => (scope, new NoteEntry { Text = note })));
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.SchemaJson))
+            {
+                continue;
+            }
+
             var normalizedEntry = new DatabaseSchemaCacheEntry
             {
                 CacheFormatVersion = 1,
-                ClusterUrl = ClusterUtilities.NormalizeClusterUrl(entry.ClusterUrl),
-                DatabaseName = entry.DatabaseName.Trim(),
-                CachedAtUtc = entry.CachedAtUtc == default ? DateTimeOffset.UtcNow : entry.CachedAtUtc,
+                ClusterUrl = normalizedClusterUrl,
+                DatabaseName = databaseName,
+                CachedAtUtc = entry.CachedAtUtc == default ? _timeProvider.GetUtcNow() : entry.CachedAtUtc,
                 SchemaVersion = entry.SchemaVersion,
-                SchemaJson = entry.SchemaJson ?? string.Empty,
-                TableNotes = NormalizeNotes(entry.TableNotes)
+                SchemaJson = entry.SchemaJson
             };
 
             entriesByKey[$"{normalizedEntry.ClusterUrl}|{normalizedEntry.DatabaseName}"] = normalizedEntry;
+        }
+
+        if (payload.FormatVersion == 2)
+        {
+            foreach (var scopeEntry in payload.Notes?.Scopes ?? [])
+            {
+                if (scopeEntry is null)
+                {
+                    continue;
+                }
+
+                NoteScope scope;
+                try
+                {
+                    scope = NoteScope.Create(scopeEntry.ClusterUrl, scopeEntry.Database, scopeEntry.Table);
+                }
+                catch (UserFacingException ex)
+                {
+                    throw new UserFacingException($"The offline data import file contains an invalid note scope: {ex.Message}", ex);
+                }
+
+                importedNotes.AddRange((scopeEntry.Notes ?? [])
+                    .Where(note => note is not null && !string.IsNullOrWhiteSpace(note.Text))
+                    .Select(note => (scope, note)));
+            }
+        }
+
+        // Touch the notes store before rewriting cache entries so any legacy notes are migrated first.
+        var addedNotes = 0;
+        if (importedNotes.Count == 0)
+        {
+            _ = await _notesStore.ReadAsync(config, cancellationToken);
+        }
+        else
+        {
+            addedNotes = await _notesStore.UpdateAsync(
+                config,
+                document => importedNotes.Count(item => document.AddNoteIfMissing(item.Scope, item.Note)),
+                cancellationToken);
         }
 
         foreach (var entry in entriesByKey.Values)
@@ -252,7 +337,7 @@ public sealed class TableOfflineDataManager(
 
         return new CliOutput
         {
-            Message = $"Imported {entriesByKey.Count.ToString(CultureInfo.InvariantCulture)} offline data entries from '{importPath}'."
+            Message = $"Imported {entriesByKey.Count.ToString(CultureInfo.InvariantCulture)} offline data entries and {addedNotes.ToString(CultureInfo.InvariantCulture)} notes from '{importPath}'."
         };
     }
 
@@ -260,6 +345,8 @@ public sealed class TableOfflineDataManager(
         KustoConfig config,
         CancellationToken cancellationToken)
     {
+        // Ensure legacy notes are migrated before cache entries are rewritten or deleted.
+        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
         var entries = await _offlineTableDataStore.ReadAllEntriesAsync(config, cancellationToken);
         if (entries.Count == 0)
         {
@@ -271,13 +358,12 @@ public sealed class TableOfflineDataManager(
 
         var changedDatabases = 0;
         var removedTables = 0;
-        var removedNotes = 0;
 
         foreach (var entry in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var trackedTables = GetTrackedTableNames(entry);
+            var trackedTables = GetSchemaTableNames(entry);
             if (trackedTables.Count == 0)
             {
                 await _offlineTableDataStore.DeleteEntryAsync(config, entry.ClusterUrl, entry.DatabaseName, cancellationToken);
@@ -300,23 +386,18 @@ public sealed class TableOfflineDataManager(
 
             foreach (var missingTable in missingTables)
             {
-                if (entry.TableNotes.TryGetValue(missingTable, out var notes))
-                {
-                    removedNotes += notes.Count;
-                    entry.TableNotes.Remove(missingTable);
-                }
-
                 entry.SchemaJson = DatabaseSchemaJson.RemoveTable(entry.SchemaJson, entry.DatabaseName, missingTable);
             }
 
             await PersistOrDeleteAsync(config, entry, cancellationToken);
         }
 
+        var message = removedTables == 0
+            ? "No stale offline table data was found."
+            : $"Purged offline data for {removedTables.ToString(CultureInfo.InvariantCulture)} tables across {changedDatabases.ToString(CultureInfo.InvariantCulture)} databases.";
         return new CliOutput
         {
-            Message = removedTables == 0
-                ? "No stale offline table data was found."
-                : $"Purged offline data for {removedTables.ToString(CultureInfo.InvariantCulture)} tables across {changedDatabases.ToString(CultureInfo.InvariantCulture)} databases and removed {removedNotes.ToString(CultureInfo.InvariantCulture)} notes."
+            Message = AppendNotesKept(message, notesDocument.CountNotes() > 0)
         };
     }
 
@@ -327,56 +408,61 @@ public sealed class TableOfflineDataManager(
         string? tableName,
         CancellationToken cancellationToken)
     {
+        // Ensure legacy notes are migrated before cache entries are rewritten or deleted.
+        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+
         if (!string.IsNullOrWhiteSpace(tableName))
         {
             var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(clusterUrl!);
+            var hasTableNotes = notesDocument.GetNotes(NoteScope.ForTable(normalizedClusterUrl, database!, tableName)).Count > 0;
             var entry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database!, cancellationToken);
-            if (entry is null)
+            var hadSchema = entry is not null &&
+                GetSchemaTableNames(entry).Contains(tableName);
+
+            if (!hadSchema)
             {
                 return new CliOutput
                 {
-                    Message = $"No offline data found for table '{tableName}'."
+                    Message = AppendNotesKept($"No offline data found for table '{tableName}'.", hasTableNotes, tableName)
                 };
             }
 
-            var removedNoteCount = entry.TableNotes.TryGetValue(tableName, out var notes) ? notes.Count : 0;
-            var hadSchema = DatabaseSchemaJson.GetTableNames(entry.SchemaJson, entry.DatabaseName)
-                .Any(name => string.Equals(name, tableName, StringComparison.OrdinalIgnoreCase));
-
-            entry.TableNotes.Remove(tableName);
-            entry.SchemaJson = DatabaseSchemaJson.RemoveTable(entry.SchemaJson, entry.DatabaseName, tableName);
-
-            if (!hadSchema && removedNoteCount == 0)
-            {
-                return new CliOutput
-                {
-                    Message = $"No offline data found for table '{tableName}'."
-                };
-            }
-
+            entry!.SchemaJson = DatabaseSchemaJson.RemoveTable(entry.SchemaJson, entry.DatabaseName, tableName);
             await PersistOrDeleteAsync(config, entry, cancellationToken);
             return new CliOutput
             {
-                Message = $"Cleared offline data for table '{tableName}'."
+                Message = AppendNotesKept($"Cleared offline data for table '{tableName}'.", hasTableNotes, tableName)
             };
         }
 
         var entries = await _offlineTableDataStore.ReadAllEntriesAsync(config, cancellationToken);
         var removedDatabases = entries.Count;
-        var removedTables = entries.Sum(entry => GetTrackedTableNames(entry).Count);
-        var removedNotes = entries.Sum(entry => entry.TableNotes.Values.Sum(notes => notes.Count));
+        var removedTables = entries.Sum(entry => GetSchemaTableNames(entry).Count);
 
         foreach (var entry in entries)
         {
             await _offlineTableDataStore.DeleteEntryAsync(config, entry.ClusterUrl, entry.DatabaseName, cancellationToken);
         }
 
+        var message = removedDatabases == 0
+            ? "No offline table data was found."
+            : $"Cleared offline data for {removedTables.ToString(CultureInfo.InvariantCulture)} tables across {removedDatabases.ToString(CultureInfo.InvariantCulture)} databases.";
         return new CliOutput
         {
-            Message = removedDatabases == 0
-                ? "No offline table data was found."
-                : $"Cleared offline data for {removedTables.ToString(CultureInfo.InvariantCulture)} tables across {removedDatabases.ToString(CultureInfo.InvariantCulture)} databases and removed {removedNotes.ToString(CultureInfo.InvariantCulture)} notes."
+            Message = AppendNotesKept(message, notesDocument.CountNotes() > 0)
         };
+    }
+
+    private static string AppendNotesKept(string message, bool notesExist, string? tableName = null)
+    {
+        if (!notesExist)
+        {
+            return message;
+        }
+
+        return tableName is null
+            ? $"{message} Saved notes were kept; use 'kusto table notes --clear' to remove them."
+            : $"{message} Saved notes for table '{tableName}' were kept; use 'kusto table notes {tableName} --clear' to remove them.";
     }
 
     private async Task<HashSet<string>> GetLiveTablesAsync(
@@ -407,45 +493,18 @@ public sealed class TableOfflineDataManager(
         return liveTables;
     }
 
-    private static DatabaseSchemaCacheEntry CreateEmptyEntry(string clusterUrl, string database)
-    {
-        return new DatabaseSchemaCacheEntry
-        {
-            CacheFormatVersion = 1,
-            ClusterUrl = clusterUrl,
-            DatabaseName = database,
-            CachedAtUtc = DateTimeOffset.UtcNow,
-            TableNotes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
-        };
-    }
-
     private async Task PersistOrDeleteAsync(
         KustoConfig config,
-        DatabaseSchemaCacheEntry? entry,
+        DatabaseSchemaCacheEntry entry,
         CancellationToken cancellationToken)
     {
-        if (entry is null)
-        {
-            return;
-        }
-
-        if (!HasAnyOfflineData(entry))
+        if (GetSchemaTableNames(entry).Count == 0)
         {
             await _offlineTableDataStore.DeleteEntryAsync(config, entry.ClusterUrl, entry.DatabaseName, cancellationToken);
             return;
         }
 
         await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken);
-    }
-
-    private static List<string> GetNotes(DatabaseSchemaCacheEntry? entry, string tableName)
-    {
-        if (entry?.TableNotes is null || !entry.TableNotes.TryGetValue(tableName, out var notes))
-        {
-            return [];
-        }
-
-        return notes;
     }
 
     private static TabularData BuildNotesTable(IEnumerable<(int Id, string Note)> notes)
@@ -461,56 +520,16 @@ public sealed class TableOfflineDataManager(
             rows);
     }
 
-    private static HashSet<string> GetTrackedTableNames(DatabaseSchemaCacheEntry entry)
+    private static HashSet<string> GetSchemaTableNames(DatabaseSchemaCacheEntry entry)
     {
-        var trackedTables = new HashSet<string>(
+        return new HashSet<string>(
             DatabaseSchemaJson.GetTableNames(entry.SchemaJson, entry.DatabaseName),
             StringComparer.OrdinalIgnoreCase);
-
-        foreach (var tableName in entry.TableNotes.Keys)
-        {
-            trackedTables.Add(tableName);
-        }
-
-        return trackedTables;
     }
 
-    private static bool HasAnyOfflineData(DatabaseSchemaCacheEntry entry)
-    {
-        return DatabaseSchemaJson.GetTableNames(entry.SchemaJson, entry.DatabaseName).Count > 0 ||
-               entry.TableNotes.Values.Any(notes => notes.Count > 0);
-    }
+    private static bool IsTableScope(NoteScopeEntry entry) => entry.Table is not null;
 
-    private static Dictionary<string, List<string>> NormalizeNotes(Dictionary<string, List<string>>? tableNotes)
-    {
-        var normalized = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (tableNotes is null)
-        {
-            return normalized;
-        }
-
-        foreach (var pair in tableNotes)
-        {
-            if (string.IsNullOrWhiteSpace(pair.Key))
-            {
-                continue;
-            }
-
-            var notes = pair.Value?
-                .Where(note => !string.IsNullOrWhiteSpace(note))
-                .Select(note => note.Trim())
-                .ToList();
-
-            if (notes is { Count: > 0 })
-            {
-                normalized[pair.Key.Trim()] = notes;
-            }
-        }
-
-        return normalized;
-    }
-
-    private void EnsurePositiveId(int value, string optionName)
+    private static void EnsurePositiveId(int value, string optionName)
     {
         if (value <= 0)
         {

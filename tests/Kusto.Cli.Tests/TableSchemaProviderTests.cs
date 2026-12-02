@@ -402,6 +402,48 @@ public sealed class TableSchemaProviderTests
         }
     }
 
+    [Fact]
+    public async Task GetTableSchemaDetailsAsync_WhenRefreshingCacheWithLegacyNotes_MigratesNotesBeforeRewritingEntry()
+    {
+        const string clusterUrl = "https://help.kusto.windows.net";
+        const string database = "Samples";
+        var cacheDirectory = CreateTemporaryDirectory();
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(cacheDirectory, new DatabaseSchemaCacheEntry
+        {
+            CacheFormatVersion = 1,
+            ClusterUrl = clusterUrl,
+            DatabaseName = database,
+            CachedAtUtc = DateTimeOffset.UtcNow,
+            SchemaVersion = "v1.1",
+            SchemaJson = CreateDatabaseSchemaJson(database, "StormEvents", 1, 1, null, ("State", "System.String", null)),
+            TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Legacy note"] }
+        });
+
+        try
+        {
+            var service = new RecordingKustoService((_, _, _) => CreateDatabaseSchemaResult(CreateDatabaseSchemaJson(
+                database, "StormEvents", 1, 2, null, ("State", "System.String", null))));
+            var provider = CreateProvider(service, cacheDirectory, ttlSeconds: 300);
+            var config = CreateCacheEnabledConfig(cacheDirectory, 300);
+
+            var refreshed = await provider.GetTableSchemaDetailsAsync(
+                config, new ResolvedCluster(null, clusterUrl), database, "StormEvents", refreshOfflineData: true, CancellationToken.None);
+            var cached = await provider.GetTableSchemaDetailsAsync(
+                config, new ResolvedCluster(null, clusterUrl), database, "StormEvents", refreshOfflineData: false, CancellationToken.None);
+
+            Assert.Contains("Legacy note", refreshed.NotesMessage, StringComparison.Ordinal);
+            Assert.Contains("Legacy note", cached.NotesMessage, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                "Legacy note",
+                await File.ReadAllTextAsync(GetCachePath(cacheDirectory, clusterUrl, database)),
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteDirectory(cacheDirectory);
+        }
+    }
+
     private static TableSchemaProvider CreateProvider(
         RecordingKustoService service,
         string cacheDirectory,
@@ -413,6 +455,7 @@ public sealed class TableSchemaProviderTests
         return new TableSchemaProvider(
             service,
             store,
+            NotesTestSupport.CreateStore(Path.Combine(cacheDirectory, "notes", "notes.json"), resolver),
             resolver,
             NullLogger<TableSchemaProvider>.Instance,
             timeProvider ?? new FakeTimeProvider(DateTimeOffset.Parse("2026-03-06T00:00:00Z")));

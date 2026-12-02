@@ -1,203 +1,219 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kusto.Cli.Tests;
 
-public sealed class TableOfflineDataManagerTests
+public sealed class TableOfflineDataManagerTests : IDisposable
 {
+    private const string ClusterUrl = "https://help.kusto.windows.net";
+    private const string Database = "Samples";
+
+    private readonly string _root = NotesTestSupport.CreateTemporaryDirectory();
+
+    public void Dispose() => NotesTestSupport.DeleteDirectory(_root);
+
     [Fact]
     public async Task AddTableNoteAsync_ThenShowTableNotesAsync_ReturnsSequentialIds()
     {
-        var cacheDirectory = CreateTemporaryDirectory();
+        var (manager, _, config) = CreateEnvironment("a");
 
-        try
-        {
-            var manager = CreateManager(_ => throw new InvalidOperationException("Unexpected command."), cacheDirectory);
-            var config = CreateConfig(cacheDirectory);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "First note", CancellationToken.None);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Second note", CancellationToken.None);
 
-            _ = await manager.AddTableNoteAsync(config, "https://help.kusto.windows.net", "Samples", "StormEvents", "First note", CancellationToken.None);
-            _ = await manager.AddTableNoteAsync(config, "https://help.kusto.windows.net", "Samples", "StormEvents", "Second note", CancellationToken.None);
+        var output = await manager.ShowTableNotesAsync(config, ClusterUrl, Database, "StormEvents", null, CancellationToken.None);
 
-            var output = await manager.ShowTableNotesAsync(config, "https://help.kusto.windows.net", "Samples", "StormEvents", null, CancellationToken.None);
-
-            Assert.NotNull(output.Table);
-            Assert.Equal(["Id", "Note"], output.Table.Columns);
-            Assert.Equal(2, output.Table.Rows.Count);
-            Assert.Equal("1", output.Table.Rows[0][0]);
-            Assert.Equal("First note", output.Table.Rows[0][1]);
-            Assert.Equal("2", output.Table.Rows[1][0]);
-            Assert.Equal("Second note", output.Table.Rows[1][1]);
-        }
-        finally
-        {
-            DeleteDirectory(cacheDirectory);
-        }
+        Assert.NotNull(output.Table);
+        Assert.Equal(["Id", "Note"], output.Table.Columns);
+        Assert.Equal(2, output.Table.Rows.Count);
+        Assert.Equal("1", output.Table.Rows[0][0]);
+        Assert.Equal("First note", output.Table.Rows[0][1]);
+        Assert.Equal("2", output.Table.Rows[1][0]);
+        Assert.Equal("Second note", output.Table.Rows[1][1]);
     }
 
     [Fact]
-    public async Task ClearOfflineDataAsync_WhenSpecificTableCleared_RemovesEntry()
+    public async Task TableNotes_AreStoredInNotesStoreNotSchemaCache()
     {
-        const string clusterUrl = "https://help.kusto.windows.net";
-        const string database = "Samples";
-        var cacheDirectory = CreateTemporaryDirectory();
+        var (manager, notesStore, config) = CreateEnvironment("a");
 
-        try
-        {
-            var store = CreateStore();
-            var config = CreateConfig(cacheDirectory);
-            await store.WriteEntryAsync(
-                config,
-                new DatabaseSchemaCacheEntry
-                {
-                    CacheFormatVersion = 1,
-                    ClusterUrl = clusterUrl,
-                    DatabaseName = database,
-                    CachedAtUtc = DateTimeOffset.UtcNow,
-                    SchemaVersion = "v1.1",
-                    SchemaJson = CreateDatabaseSchemaJson(database, "StormEvents"),
-                    TableNotes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["StormEvents"] = ["Remember this table"]
-                    }
-                },
-                CancellationToken.None);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Remember this", CancellationToken.None);
 
-            var manager = CreateManager(_ => throw new InvalidOperationException("Unexpected command."), cacheDirectory);
-            var output = await manager.ClearOfflineDataAsync(config, clusterUrl, database, "StormEvents", CancellationToken.None);
-            var entry = await store.TryReadEntryAsync(config, clusterUrl, database, CancellationToken.None);
+        var document = await notesStore.ReadAsync(config, CancellationToken.None);
+        var note = Assert.Single(document.GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")));
+        Assert.Equal("Remember this", note.Text);
+        Assert.NotNull(note.CreatedAtUtc);
+        Assert.Empty(Directory.GetFiles(CacheDirectory("a")));
 
-            Assert.Equal("Cleared offline data for table 'StormEvents'.", output.Message);
-            Assert.Null(entry);
-        }
-        finally
-        {
-            DeleteDirectory(cacheDirectory);
-        }
+        _ = await manager.DeleteTableNoteAsync(config, ClusterUrl, Database, "StormEvents", 1, CancellationToken.None);
+        Assert.Equal(0, (await notesStore.ReadAsync(config, CancellationToken.None)).CountNotes());
     }
 
     [Fact]
-    public async Task ExportOfflineDataAsync_AndImportOfflineDataAsync_RoundTripsEntries()
+    public async Task ClearOfflineDataAsync_WhenSpecificTableCleared_RemovesEntryAndKeepsNotes()
     {
-        var sourceCacheDirectory = CreateTemporaryDirectory();
-        var targetCacheDirectory = CreateTemporaryDirectory();
-        var exportPath = Path.Combine(Path.GetTempPath(), $"kusto-offline-data-{Guid.NewGuid():N}.json");
+        var (manager, notesStore, config) = CreateEnvironment("a");
+        await CreateStore().WriteEntryAsync(config, CreateSchemaEntry(Database, "StormEvents"), CancellationToken.None);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Remember this table", CancellationToken.None);
 
-        try
-        {
-            var store = CreateStore();
-            var sourceConfig = CreateConfig(sourceCacheDirectory);
-            await store.WriteEntryAsync(
-                sourceConfig,
-                new DatabaseSchemaCacheEntry
-                {
-                    CacheFormatVersion = 1,
-                    ClusterUrl = "https://help.kusto.windows.net",
-                    DatabaseName = "Samples",
-                    CachedAtUtc = DateTimeOffset.UtcNow,
-                    SchemaVersion = "v1.1",
-                    SchemaJson = CreateDatabaseSchemaJson("Samples", "StormEvents"),
-                    TableNotes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["StormEvents"] = ["Exported note"]
-                    }
-                },
-                CancellationToken.None);
+        var output = await manager.ClearOfflineDataAsync(config, ClusterUrl, Database, "StormEvents", CancellationToken.None);
+        var entry = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
 
-            var sourceManager = CreateManager(_ => throw new InvalidOperationException("Unexpected command."), sourceCacheDirectory);
-            var exportOutput = await sourceManager.ExportOfflineDataAsync(sourceConfig, exportPath, CancellationToken.None);
-
-            var targetConfig = CreateConfig(targetCacheDirectory);
-            var targetManager = CreateManager(_ => throw new InvalidOperationException("Unexpected command."), targetCacheDirectory);
-            var importOutput = await targetManager.ImportOfflineDataAsync(targetConfig, exportPath, CancellationToken.None);
-            var importedEntry = await CreateStore().TryReadEntryAsync(targetConfig, "https://help.kusto.windows.net", "Samples", CancellationToken.None);
-
-            Assert.Contains("Exported 1 offline data entries", exportOutput.Message, StringComparison.Ordinal);
-            Assert.Contains("Imported 1 offline data entries", importOutput.Message, StringComparison.Ordinal);
-            Assert.NotNull(importedEntry);
-            Assert.Equal("v1.1", importedEntry.SchemaVersion);
-            Assert.Equal("Exported note", importedEntry.TableNotes["StormEvents"][0]);
-        }
-        finally
-        {
-            DeleteDirectory(sourceCacheDirectory);
-            DeleteDirectory(targetCacheDirectory);
-            if (File.Exists(exportPath))
-            {
-                File.Delete(exportPath);
-            }
-        }
+        Assert.StartsWith("Cleared offline data for table 'StormEvents'.", output.Message, StringComparison.Ordinal);
+        Assert.Contains("Saved notes for table 'StormEvents' were kept", output.Message, StringComparison.Ordinal);
+        Assert.Null(entry);
+        Assert.Single((await notesStore.ReadAsync(config, CancellationToken.None)).GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")));
     }
 
     [Fact]
-    public async Task PurgeOfflineDataAsync_RemovesMissingTablesAndAssociatedNotes()
+    public async Task ClearOfflineDataAsync_WhenAllCleared_KeepsNotes()
     {
-        const string clusterUrl = "https://help.kusto.windows.net";
-        const string database = "Samples";
-        var cacheDirectory = CreateTemporaryDirectory();
+        var (manager, notesStore, config) = CreateEnvironment("a");
+        await CreateStore().WriteEntryAsync(config, CreateSchemaEntry(Database, "StormEvents"), CancellationToken.None);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Keep me", CancellationToken.None);
 
-        try
-        {
-            var store = CreateStore();
-            var config = CreateConfig(cacheDirectory);
-            await store.WriteEntryAsync(
-                config,
-                new DatabaseSchemaCacheEntry
-                {
-                    CacheFormatVersion = 1,
-                    ClusterUrl = clusterUrl,
-                    DatabaseName = database,
-                    CachedAtUtc = DateTimeOffset.UtcNow,
-                    SchemaVersion = "v1.1",
-                    SchemaJson = CreateMultiTableSchemaJson(database),
-                    TableNotes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["StormEvents"] = ["Remove me"],
-                        ["OtherTable"] = ["Keep me"]
-                    }
-                },
-                CancellationToken.None);
+        var output = await manager.ClearOfflineDataAsync(config, null, null, null, CancellationToken.None);
 
-            var manager = CreateManager(
-                command =>
-                {
-                    Assert.Equal(".show tables | project TableName", command);
-                    return new TabularData(["TableName"], [["OtherTable"]]);
-                },
-                cacheDirectory);
-
-            var output = await manager.PurgeOfflineDataAsync(config, CancellationToken.None);
-            var entry = await store.TryReadEntryAsync(config, clusterUrl, database, CancellationToken.None);
-
-            Assert.Contains("Purged offline data for 1 tables", output.Message, StringComparison.Ordinal);
-            Assert.NotNull(entry);
-            Assert.DoesNotContain("StormEvents", DatabaseSchemaJson.GetTableNames(entry.SchemaJson, database), StringComparer.OrdinalIgnoreCase);
-            Assert.False(entry.TableNotes.ContainsKey("StormEvents"));
-            Assert.True(entry.TableNotes.ContainsKey("OtherTable"));
-        }
-        finally
-        {
-            DeleteDirectory(cacheDirectory);
-        }
+        Assert.Equal(
+            "Cleared offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto table notes --clear' to remove them.",
+            output.Message);
+        Assert.Empty(Directory.GetFiles(CacheDirectory("a")));
+        Assert.Equal(1, (await notesStore.ReadAsync(config, CancellationToken.None)).CountNotes());
     }
 
-    private static TableOfflineDataManager CreateManager(Func<string, TabularData> managementCommandHandler, string cacheDirectory)
+    [Fact]
+    public async Task ClearOfflineDataAsync_MigratesLegacyNotesBeforeDeletingCacheEntries()
     {
-        return new TableOfflineDataManager(
-            new RecordingKustoService(managementCommandHandler),
+        var (manager, notesStore, config) = CreateEnvironment("a");
+        var legacyEntry = CreateSchemaEntry(Database, "StormEvents");
+        legacyEntry.TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Legacy note"] };
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(CacheDirectory("a"), legacyEntry);
+
+        _ = await manager.ClearOfflineDataAsync(config, null, null, null, CancellationToken.None);
+
+        var note = Assert.Single((await notesStore.ReadAsync(config, CancellationToken.None)).GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")));
+        Assert.Equal("Legacy note", note.Text);
+    }
+
+    [Fact]
+    public async Task ExportOfflineDataAsync_AndImportOfflineDataAsync_RoundTripsEntriesAndNotes()
+    {
+        var exportPath = Path.Combine(_root, "export.json");
+        var (sourceManager, _, sourceConfig) = CreateEnvironment("source");
+        await CreateStore().WriteEntryAsync(sourceConfig, CreateSchemaEntry(Database, "StormEvents"), CancellationToken.None);
+        _ = await sourceManager.AddTableNoteAsync(sourceConfig, ClusterUrl, Database, "StormEvents", "Exported note", CancellationToken.None);
+
+        var exportOutput = await sourceManager.ExportOfflineDataAsync(sourceConfig, exportPath, CancellationToken.None);
+
+        var exported = JsonSerializer.Deserialize(await File.ReadAllTextAsync(exportPath), KustoJsonSerializerContext.Default.OfflineTableDataExport)!;
+        Assert.Equal(2, exported.FormatVersion);
+        Assert.Null(Assert.Single(exported.Entries).TableNotes);
+        Assert.Equal(1, exported.Notes!.CountNotes());
+
+        var (targetManager, targetNotesStore, targetConfig) = CreateEnvironment("target");
+        var importOutput = await targetManager.ImportOfflineDataAsync(targetConfig, exportPath, CancellationToken.None);
+        var importedEntry = await CreateStore().TryReadEntryAsync(targetConfig, ClusterUrl, Database, CancellationToken.None);
+        var importedNotes = await targetNotesStore.ReadAsync(targetConfig, CancellationToken.None);
+
+        Assert.Contains("Exported 1 offline data entries and 1 notes", exportOutput.Message, StringComparison.Ordinal);
+        Assert.Contains("Imported 1 offline data entries and 1 notes", importOutput.Message, StringComparison.Ordinal);
+        Assert.NotNull(importedEntry);
+        Assert.Equal("v1.1", importedEntry.SchemaVersion);
+        Assert.Equal("Exported note", Assert.Single(importedNotes.GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents"))).Text);
+
+        // Re-importing does not duplicate notes.
+        var reimportOutput = await targetManager.ImportOfflineDataAsync(targetConfig, exportPath, CancellationToken.None);
+        Assert.Contains("and 0 notes", reimportOutput.Message, StringComparison.Ordinal);
+        Assert.Equal(1, (await targetNotesStore.ReadAsync(targetConfig, CancellationToken.None)).CountNotes());
+    }
+
+    [Fact]
+    public async Task ImportOfflineDataAsync_AcceptsVersion1FilesAndRoutesNotesToNotesStore()
+    {
+        var importPath = Path.Combine(_root, "v1.json");
+        var schemaEntry = CreateSchemaEntry(Database, "StormEvents");
+        schemaEntry.TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Schema note"] };
+        var payload = new OfflineTableDataExport
+        {
+            FormatVersion = 1,
+            Entries =
+            [
+                schemaEntry,
+                new DatabaseSchemaCacheEntry
+                {
+                    ClusterUrl = "https://HELP.kusto.windows.net/",
+                    DatabaseName = "NotesOnly",
+                    TableNotes = new Dictionary<string, List<string>> { ["Logs"] = ["Only a note", " "] }
+                }
+            ]
+        };
+        await File.WriteAllTextAsync(importPath, JsonSerializer.Serialize(payload, KustoJsonSerializerContext.Default.OfflineTableDataExport));
+        var (manager, notesStore, config) = CreateEnvironment("a");
+
+        var output = await manager.ImportOfflineDataAsync(config, importPath, CancellationToken.None);
+
+        var notes = await notesStore.ReadAsync(config, CancellationToken.None);
+        Assert.Contains("Imported 1 offline data entries and 2 notes", output.Message, StringComparison.Ordinal);
+        Assert.Equal("Schema note", Assert.Single(notes.GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents"))).Text);
+        Assert.Equal("Only a note", Assert.Single(notes.GetNotes(NoteScope.ForTable(ClusterUrl, "NotesOnly", "Logs"))).Text);
+        Assert.Single(Directory.GetFiles(CacheDirectory("a")));
+        var cachedEntry = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
+        Assert.Empty(cachedEntry!.TableNotes!);
+    }
+
+    [Fact]
+    public async Task PurgeOfflineDataAsync_RemovesMissingTablesAndKeepsNotes()
+    {
+        var (manager, notesStore, config) = CreateEnvironment("a", command =>
+        {
+            Assert.Equal(".show tables | project TableName", command);
+            return new TabularData(["TableName"], [["OtherTable"]]);
+        });
+        await CreateStore().WriteEntryAsync(config, CreateSchemaEntry(Database, "StormEvents", "OtherTable"), CancellationToken.None);
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Stale table note", CancellationToken.None);
+
+        var output = await manager.PurgeOfflineDataAsync(config, CancellationToken.None);
+        var entry = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
+
+        Assert.Equal(
+            "Purged offline data for 1 tables across 1 databases. Saved notes were kept; use 'kusto table notes --clear' to remove them.",
+            output.Message);
+        Assert.NotNull(entry);
+        Assert.Equal(["OtherTable"], DatabaseSchemaJson.GetTableNames(entry.SchemaJson, Database));
+        Assert.Single((await notesStore.ReadAsync(config, CancellationToken.None)).GetNotes(NoteScope.ForTable(ClusterUrl, Database, "StormEvents")));
+    }
+
+    [Fact]
+    public async Task ClearTableNotesAsync_WithoutTable_ClearsOnlyTableScopes()
+    {
+        var (manager, notesStore, config) = CreateEnvironment("a");
+        _ = await manager.AddTableNoteAsync(config, ClusterUrl, Database, "StormEvents", "Table note", CancellationToken.None);
+        await notesStore.UpdateAsync(
+            config,
+            document => document.AddNoteIfMissing(NoteScope.ForDatabase(ClusterUrl, Database), new NoteEntry { Text = "Database note" }),
+            CancellationToken.None);
+
+        var output = await manager.ClearTableNotesAsync(config, null, null, null, CancellationToken.None);
+
+        var document = await notesStore.ReadAsync(config, CancellationToken.None);
+        Assert.Equal("Cleared 1 table notes.", output.Message);
+        Assert.Equal(["Database note"], document.Scopes.SelectMany(scope => scope.Notes).Select(note => note.Text));
+    }
+
+    private string CacheDirectory(string name) => Path.Combine(_root, name, "cache");
+
+    private (TableOfflineDataManager Manager, FileNotesStore NotesStore, KustoConfig Config) CreateEnvironment(
+        string name,
+        Func<string, TabularData>? managementCommandHandler = null)
+    {
+        var cacheDirectory = CacheDirectory(name);
+        Directory.CreateDirectory(cacheDirectory);
+        var notesStore = NotesTestSupport.CreateStore(Path.Combine(_root, name, "home", "notes.json"));
+        var manager = new TableOfflineDataManager(
+            new RecordingKustoService(managementCommandHandler ?? (_ => throw new InvalidOperationException("Unexpected command."))),
             CreateStore(),
+            notesStore,
             NullLogger<TableOfflineDataManager>.Instance);
-    }
-
-    private static OfflineTableDataStore CreateStore()
-    {
-        var resolver = new SchemaCacheSettingsResolver();
-        return new OfflineTableDataStore(resolver, NullLogger<OfflineTableDataStore>.Instance);
-    }
-
-    private static KustoConfig CreateConfig(string cacheDirectory)
-    {
-        return new KustoConfig
+        var config = new KustoConfig
         {
             SchemaCache = new SchemaCacheConfig
             {
@@ -205,67 +221,24 @@ public sealed class TableOfflineDataManagerTests
                 Path = cacheDirectory
             }
         };
+
+        return (manager, notesStore, config);
     }
 
-    private static string CreateDatabaseSchemaJson(string database, string tableName)
-    {
-        return $$"""
-            {
-              "Databases": {
-                "{{database}}": {
-                  "Name": "{{database}}",
-                  "Tables": {
-                    "{{tableName}}": {
-                      "Name": "{{tableName}}",
-                      "OrderedColumns": [{"Name":"State","Type":"System.String"}]
-                    }
-                  },
-                  "MajorVersion": 1,
-                  "MinorVersion": 1
-                }
-              }
-            }
-            """;
-    }
+    private static OfflineTableDataStore CreateStore()
+        => new(new SchemaCacheSettingsResolver(), NullLogger<OfflineTableDataStore>.Instance);
 
-    private static string CreateMultiTableSchemaJson(string database)
+    private static DatabaseSchemaCacheEntry CreateSchemaEntry(string database, params string[] tables)
     {
-        return $$"""
-            {
-              "Databases": {
-                "{{database}}": {
-                  "Name": "{{database}}",
-                  "Tables": {
-                    "StormEvents": {
-                      "Name": "StormEvents",
-                      "OrderedColumns": [{"Name":"State","Type":"System.String"}]
-                    },
-                    "OtherTable": {
-                      "Name": "OtherTable",
-                      "OrderedColumns": [{"Name":"Value","Type":"System.String"}]
-                    }
-                  },
-                  "MajorVersion": 1,
-                  "MinorVersion": 1
-                }
-              }
-            }
-            """;
-    }
-
-    private static string CreateTemporaryDirectory()
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"kusto-offline-data-tests-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(path);
-        return path;
-    }
-
-    private static void DeleteDirectory(string path)
-    {
-        if (Directory.Exists(path))
+        return new DatabaseSchemaCacheEntry
         {
-            Directory.Delete(path, recursive: true);
-        }
+            CacheFormatVersion = 1,
+            ClusterUrl = ClusterUrl,
+            DatabaseName = database,
+            CachedAtUtc = DateTimeOffset.UtcNow,
+            SchemaVersion = "v1.1",
+            SchemaJson = NotesTestSupport.CreateSchemaJson(database, tables)
+        };
     }
 
     private sealed class RecordingKustoService(Func<string, TabularData> managementCommandHandler) : IKustoService
