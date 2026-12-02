@@ -20,7 +20,8 @@ public static class CommandFactory
             Recursive = true
         };
 
-        var root = new RootCommand("Query Azure Data Explorer (Kusto) from the terminal: save clusters, pick defaults, inspect databases and tables, and run KQL.")
+        var root = new RootCommand("Query Azure Data Explorer (Kusto) from the terminal: save clusters, pick defaults, inspect databases and tables, and run KQL." + Environment.NewLine + Environment.NewLine +
+            "AI agents: start with 'kusto context'; read saved notes with 'kusto notes'; ask the user before saving new notes with 'kusto notes add'.")
         {
             formatOption,
             logLevelOption,
@@ -128,6 +129,11 @@ public static class CommandFactory
                             ["Notes", "kusto notes list --search \"StormEvents state\""],
                             ["Notes", "kusto notes show --cluster help --database Samples --table StormEvents"],
                             ["Notes", "kusto notes add --cluster help --database Samples \"Use StormEvents for weather samples.\""],
+                            ["Agent workflow", "1. kusto context --format json"],
+                            ["Agent workflow", "2. kusto notes show --cluster help --database Samples --table StormEvents"],
+                            ["Agent workflow", "3. kusto table show StormEvents --cluster help --database Samples"],
+                            ["Agent workflow", "4. kusto query \"StormEvents | take 5\" --cluster help --database Samples --format json"],
+                            ["Agent workflow", "5. Ask the user first, then: kusto notes add --cluster help --database Samples --table StormEvents \"State holds US state names in upper case.\""],
                             ["Optional aliases", "aliases | clusters | db | databases | tables | note | ls | get | schema | rm | delete | edit | use | run | exec | --db | --limit | -f"]
                         ])
                 }), cancellationToken);
@@ -541,6 +547,18 @@ public static class CommandFactory
                     : databaseName;
                 var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
                 var scope = NoteScope.ForDatabase(resolvedCluster.Url, resolvedName);
+
+                // Database notes print inline and parent notes are pointed to, so only table notes can add to that.
+                await NoteHints.TryAddDatabaseHintsAsync(
+                    runtime,
+                    config,
+                    notesDocument,
+                    resolvedCluster.Url,
+                    resolvedName,
+                    tables: null,
+                    surfacedScopes: NotesManager.GetScopeChain(scope),
+                    suggestSaving: false,
+                    ct);
                 return new CliOutput
                 {
                     Message = JoinNonEmpty(
@@ -802,6 +820,16 @@ public static class CommandFactory
                     query.Parameters,
                     ct);
 
+                await NoteHints.TryAddDatabaseHintsAsync(
+                    runtime,
+                    config,
+                    document: null,
+                    resolvedCluster.Url,
+                    resolvedDatabase,
+                    tables: null,
+                    surfacedScopes: [],
+                    suggestSaving: false,
+                    ct);
                 return new CliOutput
                 {
                     Table = result,
@@ -843,6 +871,8 @@ public static class CommandFactory
 
                 var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
                 var tableScope = NoteScope.ForTable(resolvedCluster.Url, resolvedDatabase, tableName);
+
+                // No notes-available hint: table notes print inline and every parent scope is pointed to on stdout.
                 return new CliOutput
                 {
                     Message = JoinNonEmpty(
@@ -880,6 +910,7 @@ public static class CommandFactory
 
             return CliRunner.RunAsync(format, logLevel, async (runtime, ct) =>
             {
+                runtime.Hints.SuppressContextHint();
                 var selectedActionCount = CountSpecified(
                     addNote is not null,
                     noteId is not null,
@@ -1101,6 +1132,8 @@ public static class CommandFactory
                     query,
                     showStats,
                     ct);
+
+                await NoteHints.TryAddQueryHintsAsync(runtime, config, resolvedCluster.Url, resolvedDatabase, query, ct);
 
                 string? chartHint = null;
                 string? chartMessage = null;

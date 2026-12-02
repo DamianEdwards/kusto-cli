@@ -245,6 +245,7 @@ public sealed class ContextManagerTests : IDisposable
 
         var result = Deserialize(output);
         Assert.Equal("Samples note", Assert.Single(result.FocusedNotes).Text);
+        Assert.True(runtime.Hints.ContextRunRecorded);
     }
 
     private ContextManager CreateManager()

@@ -143,7 +143,7 @@ WAM sign-in records are stored separately from `config.json`, under an `auth` su
 
 ### Hints
 
-After a successful command, `kusto` may print up to two short tips to stderr, prefixed with `kusto hint: `. Hints never change stdout, so piped or redirected output is unaffected. When the CLI detects that it is being run by an AI coding agent (using the same environment variables as the .NET SDK and Aspire CLI), hint wording is addressed to the agent. Each hint is throttled; throttle state is kept best-effort in `hint-state.json` in the Kusto profile directory.
+After a successful command, `kusto` may print up to two short tips to stderr, prefixed with `kusto hint: `. Hints never change stdout, so piped or redirected output is unaffected. When the CLI detects that it is being run by an AI coding agent (using the same environment variables as the .NET SDK and Aspire CLI), hint wording is addressed to the agent. Each hint is throttled; throttle state is kept best-effort in `hint-state.json` in the Kusto profile directory. See [Using kusto with AI agents](#using-kusto-with-ai-agents) for the hint kinds.
 
 Hints are on by default. Turn them off with `"hints": "off"` in `config.json`, or with the `KUSTO_HINTS` environment variable (`on` or `off`), which takes precedence over `config.json`:
 
@@ -352,6 +352,28 @@ A ref is `<cluster>[/<database>[/<table>]]#<n>`, where `<cluster>` is the saved 
 - **Cleanup.** `notes clear` removes a scope and everything under it (`--all` for every note) and prompts unless `--force`. `notes purge` checks the live clusters and removes database and table notes whose database or table no longer exists; cluster and global notes are never purged, and clusters that can't be reached are skipped and reported. Databases you can no longer see are treated as missing, so review the prompt before confirming.
 
 `table notes` still works as a table-scoped alias for older scripts.
+
+## Using kusto with AI agents
+
+`kusto` is designed to be driven by AI coding agents (GitHub Copilot, Claude Code, Cursor, Codex, Gemini CLI, and others) as well as people. `kusto --help` and `kusto examples` include a short agent workflow:
+
+1. `kusto context --format json` — offline overview of configured clusters, defaults, known databases, and saved notes. See [Context](#context-start-here).
+2. `kusto notes show --cluster <c> --database <d> --table <t>` — full text of the notes that apply, including global, cluster, and database notes.
+3. `kusto table show <t>` — schema, plus that table's notes.
+4. `kusto query "<kql>" --format json` — run the query.
+5. `kusto notes add ...` — only after asking the user, save durable facts they shared (which tables to use, key columns, filters, gotchas) at the narrowest [scope](#saved-notes) that fits: `--global` for everything, `--cluster`, `--database`, or `--table`.
+
+### Hints for agents and people
+
+After a successful command, `kusto` may print up to two hints to stderr (never stdout), prefixed with `kusto hint: `. They're computed from local state only (config, saved notes, and `hint-state.json`) and never contact a cluster.
+
+| Hint | When | Shown at most |
+|---|---|---|
+| Notes available | `query`, `table list`, or `database show` against a database where saved notes apply that the command didn't print. For `query`, table notes count only when the table name appears as a whole word in the query text. | Once per 4 hours per database (and set of referenced tables) |
+| Save notes | `query` succeeds against a database with no database or table notes. | Once per 24 hours per database |
+| Run `kusto context` | An AI agent is detected and runs any command except `context` or `notes`, and `kusto context` hasn't run in the last 12 hours. | Once per 12 hours |
+
+Hints are shown to people too. When an agent is detected (from the same environment variables the .NET SDK and Aspire CLI use), the wording is addressed to the agent and always tells it to ask the user before saving notes. Every hint includes a copy-pasteable command with resolved cluster and database names. Turn hints off with `KUSTO_HINTS=off` or `"hints": "off"` in `config.json` (see [Hints](#hints)).
 
 ## Global options
 

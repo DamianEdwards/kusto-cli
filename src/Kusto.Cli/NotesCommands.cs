@@ -26,6 +26,24 @@ internal static class NotesCommands
         return notesCommand;
     }
 
+    private static Task<int> RunNotesAsync(
+        ParseResult parseResult,
+        Option<string> formatOption,
+        Option<string?> logLevelOption,
+        Func<CliRuntime, CancellationToken, Task<CliOutput>> action,
+        CancellationToken cancellationToken)
+    {
+        return CliRunner.RunAsync(
+            parseResult.GetRequiredValue(formatOption),
+            parseResult.GetValue(logLevelOption),
+            (runtime, ct) =>
+            {
+                runtime.Hints.SuppressContextHint();
+                return action(runtime, ct);
+            },
+            cancellationToken);
+    }
+
     private static Command BuildListCommand(Option<string> formatOption, Option<string?> logLevelOption)
     {
         var scopeOptions = new ScopeOptions(
@@ -66,7 +84,7 @@ internal static class NotesCommands
             var take = parseResult.GetValue(takeOption);
             var exactScope = parseResult.GetValue(exactScopeOption);
             var full = parseResult.GetValue(fullOption);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var clusterUrl = string.IsNullOrWhiteSpace(scope.Cluster) ? null : NoteReferences.ResolveClusterReference(config, scope.Cluster);
@@ -120,7 +138,7 @@ internal static class NotesCommands
             var scope = scopeOptions.Read(parseResult);
             var id = parseResult.GetValue(idOption);
             var noInherited = parseResult.GetValue(noInheritedOption);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 if (!string.IsNullOrWhiteSpace(reference))
@@ -156,7 +174,7 @@ internal static class NotesCommands
         {
             var text = parseResult.GetRequiredValue(textArgument);
             var scope = scopeOptions.Read(parseResult);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var resolvedScope = ResolveWriteScope(
@@ -189,7 +207,7 @@ internal static class NotesCommands
         {
             var reference = parseResult.GetRequiredValue(refArgument);
             var text = parseResult.GetRequiredValue(textArgument);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var parsed = NoteReferences.Parse(config, reference);
@@ -212,7 +230,7 @@ internal static class NotesCommands
         command.SetAction((parseResult, cancellationToken) =>
         {
             var reference = parseResult.GetRequiredValue(refArgument);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 return await runtime.NotesManager.DeleteAsync(config, NoteReferences.Parse(config, reference), ct);
@@ -239,7 +257,7 @@ internal static class NotesCommands
             var scope = scopeOptions.Read(parseResult);
             var all = parseResult.GetValue(allOption);
             var force = parseResult.GetValue(forceOption);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 if (all)
@@ -287,7 +305,7 @@ internal static class NotesCommands
             var cluster = parseResult.GetValue(clusterOption);
             var database = parseResult.GetValue(databaseOption);
             var force = parseResult.GetValue(forceOption);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var clusterUrl = string.IsNullOrWhiteSpace(cluster) ? null : NoteReferences.ResolveClusterReference(config, cluster);
@@ -304,7 +322,7 @@ internal static class NotesCommands
         command.SetAction((parseResult, cancellationToken) =>
         {
             var file = parseResult.GetRequiredValue(fileArgument);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
                 await runtime.NotesManager.ExportAsync(await runtime.ConfigStore.LoadAsync(ct), file.FullName, ct), cancellationToken);
         });
         return command;
@@ -320,7 +338,7 @@ internal static class NotesCommands
         command.SetAction((parseResult, cancellationToken) =>
         {
             var file = parseResult.GetRequiredValue(fileArgument);
-            return CliRunner.RunAsync(parseResult.GetRequiredValue(formatOption), parseResult.GetValue(logLevelOption), async (runtime, ct) =>
+            return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
                 await runtime.NotesManager.ImportAsync(await runtime.ConfigStore.LoadAsync(ct), file.FullName, ct), cancellationToken);
         });
         return command;

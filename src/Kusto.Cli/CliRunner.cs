@@ -103,6 +103,7 @@ public static class CliRunner
 
         try
         {
+            NoteHints.AddContextHintIfApplicable(runtime.Hints);
             await runtime.HintEmitter.EmitAsync(
                 runtime.Hints,
                 runtime.ConfigStore,
