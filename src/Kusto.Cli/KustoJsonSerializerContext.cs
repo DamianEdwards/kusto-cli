@@ -23,6 +23,7 @@ namespace Kusto.Cli;
 [JsonSerializable(typeof(NotesListResult))]
 [JsonSerializable(typeof(NotesShowResult))]
 [JsonSerializable(typeof(NoteListItem))]
+[JsonSerializable(typeof(ContextResult))]
 [JsonSerializable(typeof(KustoAuthMetadataEnvelope))]
 [JsonSerializable(typeof(KustoAzureAdMetadata))]
 [JsonSerializable(typeof(KustoRequestPayload))]

@@ -33,6 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Optional per-cluster Windows Account Manager (WAM) work-account sign-in for cross-tenant clusters (`cluster login`/`logout`, Windows-only, Azure Public Cloud)
 - Multiple output formats (`human`, `json`, `markdown`/`md`, plus query-only `csv`)
 - Saved notes scoped globally or to a cluster, database, or table (`notes`), with bounded listings, search, and inheritance into `show` commands
+- A bounded, offline starting overview of defaults, clusters, known databases, and saved notes for people and AI agents (`context`)
 - Optional offline table data with TTL-based schema revalidation and import/export support
 - Configurable log verbosity with structured console/file logging
 - Signed and attested installers plus checksum/provenance-verifying self-update
@@ -306,6 +307,30 @@ If a query returns visualization metadata but `--chart` is omitted, the CLI will
 
 For configuration, cache locations, disable/override behavior, and offline-data management examples, see [docs/schema-cache.md](docs/schema-cache.md).
 
+## Context (start here)
+
+`kusto context` prints one bounded overview of what's configured and what's been learned, so an AI agent (or you) can start without being told cluster, database, or table names. It reads only local state (config, the schema cache, and saved notes) and never contacts a cluster or signs in.
+
+```powershell
+kusto context
+kusto context --cluster help --database Samples
+kusto context --format json --max-chars 8000
+```
+
+Sections, in priority order:
+
+1. **Defaults**: default cluster (name and URL) and its default database.
+2. **Global notes**: full text. If they'd use more than half the budget, summaries plus `kusto notes show --global`.
+3. **Clusters**: URL, default database, authentication mode when not default, and note count (including its databases and tables).
+4. **Databases**: every database known from default-database mappings, the schema cache, or notes, with cached table count and date, note count, and the tables that have notes. Tables aren't otherwise listed.
+5. **Focused notes**: with `--cluster`/`--database`, that cluster's and database's notes in full and its table notes as summaries.
+6. **Notes index**: one-line summaries of the remaining notes, most relevant to the focus first.
+7. **Next steps**: copy-pasteable `notes show`, `table show`, and `notes add` commands.
+
+- `--max-chars` (default 4,000, minimum 1,000) caps the rendered output of the chosen `--format`. Sections fill greedily in priority order; whenever anything is dropped or shortened, a footer says how much was left out. JSON output has `truncated` and `omitted` counts instead.
+- `--cluster`/`--database` focus the output: the focused cluster and databases are listed first and their notes are shown in more detail, but nothing else is hidden. `--database` without `--cluster` matches that database on every cluster. Your configured defaults are reported but never used as the focus.
+- `--format json` is written compactly (no indentation, null fields omitted) so the budget holds more.
+- On a fresh install it explains how to add a cluster and how notes work.
 ## Saved notes
 
 `kusto notes` stores durable knowledge (which tables to use, key columns, filters, gotchas) so later sessions, including AI agents, can find it without being told again. Notes are scoped:
@@ -344,6 +369,7 @@ These options are available on all commands:
 | Command | Purpose | Arguments | Options |
 |---|---|---|---|
 | `examples` | Show usage examples, aliases, and quick-start commands. | none | global options |
+| `context` | Offline, bounded overview of defaults, clusters, known databases, and saved notes. | none | `--cluster`, `--database`, `--max-chars`, global options |
 | `update` | Check for and install a verified CLI update. | none | `--check`, `--pre-release`, `--stable-only`, `--dry-run`, `--skip-provenance-checks` |
 | `completions script [<shell>]` | Generate completion for bash, zsh, fish, or PowerShell. | optional shell | `--command-name` |
 | `config` | Show configuration or set the prerelease update preference. | none | `--set include_prerelease_updates=true\|false`, global options |
@@ -376,6 +402,8 @@ These options are available on all commands:
 | Option | Commands | Description |
 |---|---|---|
 | `--cluster <name\|url>` | `database *`, `table *`, `query` | Cluster to use. If omitted, default cluster is used. |
+| `--cluster`, `--database` | `context` | Focus the overview on a cluster and/or database. Defaults are never applied as focus. |
+| `--max-chars <int>` | `context` | Maximum characters of rendered output (default 4000, minimum 1000). |
 | `--database <database>` | `table *`, `query` | Database to use. Alias: `--db`. If omitted, default DB for selected cluster is used. |
 | `--filter <value>` | `database list`, `table list` | Name filter. Supports contains/startswith/endswith semantics using anchors (see below). |
 | `--take <int>` | `database list`, `table list` | Limits number of rows returned. Alias: `--limit`. Must be a positive integer. |

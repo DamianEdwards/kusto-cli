@@ -229,6 +229,11 @@ public static class CliRunner
             stderrWriter ?? Console.Error,
             loggerFactory.CreateLogger<NotesManager>());
         var formatter = new OutputFormatter();
+        var contextManager = new ContextManager(
+            notesStore,
+            offlineTableDataStore,
+            formatter,
+            loggerFactory.CreateLogger<ContextManager>());
 
         return new CliRuntime(
             loggerFactory,
@@ -242,6 +247,7 @@ public static class CliRunner
             tableOfflineDataManager,
             notesStore,
             notesManager,
+            contextManager,
             confirmationPrompt,
             formatter,
             metadataHttpClient)

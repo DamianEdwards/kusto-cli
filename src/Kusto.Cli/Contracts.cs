@@ -147,6 +147,14 @@ public interface INotesManager
     Task<CliOutput> ImportAsync(KustoConfig config, string filePath, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Builds the bounded <c>kusto context</c> overview. Reads only local state (config, schema cache, notes).
+/// </summary>
+public interface IContextManager
+{
+    Task<CliOutput> BuildAsync(KustoConfig config, ContextOptions options, OutputFormat format, CancellationToken cancellationToken);
+}
+
 public interface IConfirmationPrompt
 {
     Task<bool> ConfirmAsync(string prompt, CancellationToken cancellationToken);
@@ -164,6 +172,7 @@ public sealed class CliRuntime(
     ITableOfflineDataManager tableOfflineDataManager,
     INotesStore notesStore,
     INotesManager notesManager,
+    IContextManager contextManager,
     IConfirmationPrompt confirmationPrompt,
     IOutputFormatter outputFormatter,
     params IDisposable[] additionalDisposables) : IDisposable
@@ -179,6 +188,7 @@ public sealed class CliRuntime(
     public ITableOfflineDataManager TableOfflineDataManager { get; } = tableOfflineDataManager;
     public INotesStore NotesStore { get; } = notesStore;
     public INotesManager NotesManager { get; } = notesManager;
+    public IContextManager ContextManager { get; } = contextManager;
     public IConfirmationPrompt ConfirmationPrompt { get; } = confirmationPrompt;
     public IOutputFormatter OutputFormatter { get; } = outputFormatter;
 
