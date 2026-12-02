@@ -934,6 +934,23 @@ public sealed class KustoHttpServiceTests
         Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ExecuteQueryAsync_BadRequestMentioningTimeoutColumn_IsNotReportedAsTimeout()
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("Semantic error: Failed to resolve scalar expression named 'ConnectTimeout'")
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print 1", false, CancellationToken.None));
+
+        Assert.StartsWith("Kusto rejected the query or command:", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("--timeout", exception.Message, StringComparison.Ordinal);
+    }
+
     internal static async Task<QueryExecutionResult> ExecuteResponseAsync(string responseJson, bool includeStatistics = false)
     {
         var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.OK)

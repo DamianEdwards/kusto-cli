@@ -376,9 +376,12 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     {
         var detail = ExtractActionableDetail(responseBody);
         var targetContext = CreateTargetContext(cluster.Url, database);
-        if (LooksLikeTimeout(detail))
+        var isTimeoutStatus = statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout;
+        if (isTimeoutStatus || (statusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && LooksLikeTimeout(detail)))
         {
-            return $"Kusto stopped the request: {detail} {KustoTimeouts.Guidance}";
+            return string.IsNullOrWhiteSpace(detail)
+                ? KustoTimeouts.CreateTimeoutMessage(null)
+                : $"Kusto stopped the request: {detail} {KustoTimeouts.Guidance}";
         }
 
         return statusCode switch
@@ -393,10 +396,10 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         };
     }
 
+    // Only the phrase Kusto uses for timeouts ("Request timed out", "Query execution has timed out"); a bare
+    // "timeout" also matches identifiers such as a ConnectTimeout column in unrelated errors.
     private static bool LooksLikeTimeout(string? text)
-        => text is not null &&
-           (text.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("timeout", StringComparison.OrdinalIgnoreCase));
+        => text is not null && text.Contains("timed out", StringComparison.OrdinalIgnoreCase);
 
     private static string CreateAccessDeniedError(ResolvedCluster cluster)
     {
