@@ -202,7 +202,8 @@ internal static class NotesCommands
         var command = new Command(
             "add",
             "Save a note, or with --kql --name a reusable KQL snippet. Choose the scope with --global, --cluster, --database, or --table (missing cluster/database fall back to your defaults). " +
-            "Write notes as instructions for the next session (for example 'Prefer X over Y because ...'), and save facts that apply to the whole database at --database scope rather than on one table. AI agents: ask the user before saving.");
+            "Write notes as instructions for the next session (for example 'Prefer X over Y because ...'), and save facts that apply to the whole database at --database scope rather than on one table. " +
+            NoteGuidance.Hygiene + " AI agents: ask the user before saving.");
         command.Add(textArgument);
         command.Add(fileOption);
         command.Add(kqlOption);

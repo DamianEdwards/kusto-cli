@@ -444,6 +444,53 @@ public sealed class TableSchemaProviderTests
         }
     }
 
+    [Fact]
+    public async Task GetTableSchemaDetailsAsync_WhenNotesLocationIsUnwritable_KeepsLegacyNotesInRefreshedEntry()
+    {
+        const string clusterUrl = "https://help.kusto.windows.net";
+        const string database = "Samples";
+        var cacheDirectory = CreateTemporaryDirectory();
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(cacheDirectory, new DatabaseSchemaCacheEntry
+        {
+            CacheFormatVersion = 1,
+            ClusterUrl = clusterUrl,
+            DatabaseName = database,
+            CachedAtUtc = DateTimeOffset.UtcNow,
+            SchemaVersion = "v1.1",
+            SchemaJson = CreateDatabaseSchemaJson(database, "StormEvents", 1, 1, null, ("State", "System.String", null)),
+            TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Legacy note"] }
+        });
+
+        // A file where the notes folder should be makes the notes location unwritable.
+        var blocker = Path.Combine(cacheDirectory, "notes");
+        await File.WriteAllTextAsync(blocker, "not a directory");
+        try
+        {
+            var service = new RecordingKustoService((_, _, _) => CreateDatabaseSchemaResult(CreateDatabaseSchemaJson(
+                database, "StormEvents", 1, 2, null, ("State", "System.String", null))));
+            var provider = CreateProvider(service, cacheDirectory, ttlSeconds: 300);
+            var config = CreateCacheEnabledConfig(cacheDirectory, 300);
+
+            var refreshed = await provider.GetTableSchemaDetailsAsync(
+                config, new ResolvedCluster(null, clusterUrl), database, "StormEvents", refreshOfflineData: true, CancellationToken.None);
+
+            Assert.Contains("Legacy note", refreshed.NotesMessage, StringComparison.Ordinal);
+            var cacheJson = await File.ReadAllTextAsync(GetCachePath(cacheDirectory, clusterUrl, database));
+            Assert.Contains("Legacy note", cacheJson, StringComparison.Ordinal);
+
+            // Once the location is writable, the notes move into notes.json.
+            File.Delete(blocker);
+            var migrated = await provider.GetTableSchemaDetailsAsync(
+                config, new ResolvedCluster(null, clusterUrl), database, "StormEvents", refreshOfflineData: true, CancellationToken.None);
+            Assert.Contains("Legacy note", migrated.NotesMessage, StringComparison.Ordinal);
+            Assert.Contains("Legacy note", await File.ReadAllTextAsync(Path.Combine(blocker, "notes.json")), StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteDirectory(cacheDirectory);
+        }
+    }
+
     private static TableSchemaProvider CreateProvider(
         RecordingKustoService service,
         string cacheDirectory,

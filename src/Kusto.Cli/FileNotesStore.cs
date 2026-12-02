@@ -16,6 +16,7 @@ public sealed class FileNotesStore : INotesStore
 
     private static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxLockRetryDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan AccessDeniedRetryWindow = TimeSpan.FromMilliseconds(100);
 
     private readonly OfflineTableDataStore _legacyStore;
     private readonly TextWriter _standardError;
@@ -55,13 +56,94 @@ public sealed class FileNotesStore : INotesStore
             return new NotesDocument();
         }
 
-        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!))
+        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!, config))
         {
             return loaded.Document!;
         }
 
-        // Missing file or missing migration marker: escalate to a locked migration write.
+        // Nothing to migrate: never lock or write on a read, so read-only notes locations keep working.
+        if (!await _legacyStore.HasLegacyTableNotesAsync(config, cancellationToken))
+        {
+            return loaded.Document ?? new NotesDocument();
+        }
+
+        // Legacy notes exist: escalate to a locked migration write.
+        try
+        {
+            var (document, _) = await UpdateCoreAsync<bool>(config, update: null, cancellationToken);
+            return document;
+        }
+        catch (UserFacingException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+        {
+            // The marker stays unset so a later run retries; meanwhile show existing and legacy notes together.
+            _logger.LogWarning(ex, "Could not migrate legacy table notes into {NotesPath}; showing them read-only.", NotesPath);
+            var view = loaded.Document ?? new NotesDocument();
+            MergeLegacyNotes(view, await ReadLegacyEntriesAsync(config, cancellationToken));
+            return view;
+        }
+    }
+
+    private async Task<IReadOnlyList<DatabaseSchemaCacheEntry>> ReadLegacyEntriesAsync(KustoConfig config, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return [.. (await _legacyStore.ReadAllEntriesAsync(config, cancellationToken))
+                .Where(entry => entry.TableNotes is { Count: > 0 })
+                .OrderBy(entry => entry.ClusterUrl, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(entry => entry.DatabaseName, StringComparer.OrdinalIgnoreCase)];
+        }
+        catch (Exception ex) when (ex is UserFacingException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read legacy table notes from the schema cache.");
+            return [];
+        }
+    }
+
+    private static int MergeLegacyNotes(NotesDocument document, IReadOnlyList<DatabaseSchemaCacheEntry> legacyEntries)
+    {
+        var count = 0;
+        foreach (var entry in legacyEntries)
+        {
+            foreach (var (tableName, notes) in entry.TableNotes!)
+            {
+                var scope = NoteScope.ForTable(entry.ClusterUrl, entry.DatabaseName, tableName);
+                foreach (var note in notes)
+                {
+                    count++;
+                    document.AddNoteIfMissing(scope, new NoteEntry { Text = note });
+                }
+            }
+        }
+
+        return count;
+    }
+
+    public async Task<NotesDocument> EnsureMigratedAsync(KustoConfig config, CancellationToken cancellationToken)
+    {
+        var loaded = await LoadAsync(cancellationToken);
+        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!, config))
+        {
+            return loaded.Document!;
+        }
+
+        if (!await _legacyStore.HasLegacyTableNotesAsync(config, cancellationToken))
+        {
+            if (loaded.Status == LoadStatus.Corrupt)
+            {
+                ReportUnreadableFileOnRead();
+            }
+
+            return loaded.Document ?? new NotesDocument();
+        }
+
+        // Lock and write failures propagate: the caller must not touch the schema cache until notes are safe.
         var (document, _) = await UpdateCoreAsync<bool>(config, update: null, cancellationToken);
+        if (!HasMigrationMarker(document, config))
+        {
+            throw new UserFacingException(
+                $"Table notes saved by an earlier kusto version couldn't be moved into '{NotesPath}', so the offline data that holds them was left unchanged. Check that the notes file and its folder are readable and writable, then try again.");
+        }
+
         return document;
     }
 
@@ -92,7 +174,7 @@ public sealed class FileNotesStore : INotesStore
             return (document, default!);
         }
 
-        if (!HasMigrationMarker(document))
+        if (!HasMigrationMarker(document, config))
         {
             var migration = await PrepareMigrationAsync(config, document, cancellationToken);
             if (migration is not null)
@@ -124,8 +206,42 @@ public sealed class FileNotesStore : INotesStore
         return (document, result);
     }
 
-    private static bool HasMigrationMarker(NotesDocument document)
-        => document.Migrations.Contains(SchemaCacheTableNotesMigration, StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether legacy notes in the active schema-cache directory were migrated. Markers are per directory
+    /// (<c>schema-cache-table-notes:&lt;dir&gt;</c>), so switching cache directories migrates the new one too. A bare
+    /// marker from older builds only covers the default cache directory. When the cache directory can't be resolved,
+    /// its notes can't be read either, so there's nothing to migrate.
+    /// </summary>
+    private bool HasMigrationMarker(NotesDocument document, KustoConfig config)
+    {
+        string cacheDirectory;
+        try
+        {
+            cacheDirectory = NormalizeCacheDirectory(_legacyStore.ResolveCacheDirectory(config));
+        }
+        catch (UserFacingException)
+        {
+            return true;
+        }
+
+        if (document.Migrations.Contains(GetMigrationMarker(cacheDirectory), StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        return document.Migrations.Contains(SchemaCacheTableNotesMigration, StringComparer.OrdinalIgnoreCase) &&
+            _legacyStore.TryResolveDefaultCacheDirectory() is { } defaultDirectory &&
+            string.Equals(NormalizeCacheDirectory(defaultDirectory), cacheDirectory, StringComparison.Ordinal);
+    }
+
+    internal static string GetMigrationMarker(string normalizedCacheDirectory)
+        => $"{SchemaCacheTableNotesMigration}:{normalizedCacheDirectory}";
+
+    internal static string NormalizeCacheDirectory(string directory)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? full.ToLowerInvariant() : full;
+    }
 
     private async Task<LoadResult> LoadAsync(CancellationToken cancellationToken)
     {
@@ -186,7 +302,7 @@ public sealed class FileNotesStore : INotesStore
         document.Migrations = (document.Migrations ?? [])
             .Where(migration => !string.IsNullOrWhiteSpace(migration))
             .Select(migration => migration.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
         var normalizedScopes = new List<NoteScopeEntry>();
@@ -236,8 +352,10 @@ public sealed class FileNotesStore : INotesStore
         CancellationToken cancellationToken)
     {
         IReadOnlyList<DatabaseSchemaCacheEntry> entries;
+        string cacheDirectory;
         try
         {
+            cacheDirectory = NormalizeCacheDirectory(_legacyStore.ResolveCacheDirectory(config));
             entries = await _legacyStore.ReadAllEntriesAsync(config, cancellationToken);
         }
         catch (Exception ex) when (ex is UserFacingException or IOException or UnauthorizedAccessException)
@@ -269,19 +387,13 @@ public sealed class FileNotesStore : INotesStore
 
             foreach (var entry in legacyEntries)
             {
-                foreach (var (tableName, notes) in entry.TableNotes!)
-                {
-                    var scope = NoteScope.ForTable(entry.ClusterUrl, entry.DatabaseName, tableName);
-                    foreach (var note in notes)
-                    {
-                        legacyNoteCount++;
-                        document.AddNoteIfMissing(scope, new NoteEntry { Text = note });
-                    }
-                }
+                legacyNoteCount += entry.TableNotes!.Values.Sum(notes => notes.Count);
             }
+
+            MergeLegacyNotes(document, legacyEntries);
         }
 
-        document.Migrations.Add(SchemaCacheTableNotesMigration);
+        document.Migrations.Add(GetMigrationMarker(cacheDirectory));
         return new MigrationResult(legacyEntries, legacyNoteCount, backupPath);
     }
 
@@ -362,7 +474,7 @@ public sealed class FileNotesStore : INotesStore
                 }
                 else
                 {
-                    await _legacyStore.WriteEntryAsync(config, entry, cancellationToken);
+                    await _legacyStore.WriteEntryAsync(config, entry, cancellationToken, legacyNotesMigrated: true);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -505,9 +617,10 @@ public sealed class FileNotesStore : INotesStore
             }
             catch (UnauthorizedAccessException ex)
             {
-                // On Windows a lock file that is still being deleted (another handle briefly open) reports access
-                // denied; retry until the timeout before treating it as a permissions problem.
-                if (!OperatingSystem.IsWindows() || stopwatch.Elapsed >= _lockTimeout)
+                // Access denied is normally a permissions problem, so fail fast. The one benign case is Windows
+                // briefly reporting access denied while another process's DeleteOnClose lock file is being removed;
+                // that clears within microseconds, so allow only a short window rather than the full lock timeout.
+                if (!OperatingSystem.IsWindows() || stopwatch.Elapsed >= AccessDeniedRetryWindow)
                 {
                     throw new UserFacingException($"Could not lock the notes file '{NotesPath}'. Check that its directory is writable.", ex);
                 }

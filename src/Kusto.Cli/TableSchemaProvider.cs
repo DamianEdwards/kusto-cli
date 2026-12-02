@@ -28,8 +28,20 @@ public sealed class TableSchemaProvider(
         var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(cluster.Url);
         var settings = _settingsResolver.Resolve(config, normalizedClusterUrl, database);
 
-        // Read notes before any cache write so legacy notes in the cache entry are migrated first.
-        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+        // Migrate legacy notes in the cache before any cache write. If that can't complete (for example a read-only
+        // notes location), show the notes read-only and keep them in any rewritten cache entry.
+        NotesDocument notesDocument;
+        var legacyNotesMigrated = true;
+        try
+        {
+            notesDocument = await _notesStore.EnsureMigratedAsync(config, cancellationToken);
+        }
+        catch (UserFacingException ex)
+        {
+            _logger.LogWarning(ex, "Legacy table notes couldn't be migrated; keeping them in the schema cache.");
+            legacyNotesMigrated = false;
+            notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+        }
         var tableNotes = GetTableNotes(notesDocument, normalizedClusterUrl, database, tableName);
         var existingEntry = await _offlineTableDataStore.TryReadEntryAsync(config, normalizedClusterUrl, database, cancellationToken);
 
@@ -39,7 +51,7 @@ public sealed class TableSchemaProvider(
         if (refreshOfflineData)
         {
             schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
-            await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken);
+            await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
             schemaJson = schemaEntry.SchemaJson;
         }
         else if (settings.Enabled)
@@ -53,14 +65,14 @@ public sealed class TableSchemaProvider(
                 else
                 {
                     schemaEntry = await RefreshCacheEntryAsync(existingEntry!, cluster, normalizedClusterUrl, database, cancellationToken);
-                    await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken);
+                    await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
                     schemaJson = schemaEntry.SchemaJson;
                 }
             }
             else
             {
                 schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
-                await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken);
+                await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
                 schemaJson = schemaEntry.SchemaJson;
             }
         }
@@ -77,7 +89,7 @@ public sealed class TableSchemaProvider(
         {
             _logger.LogDebug(ex, "Refreshing cached schema for {ClusterUrl}/{Database} after a cache lookup miss.", normalizedClusterUrl, database);
             schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
-            await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken);
+            await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
             return DatabaseSchemaJson.BuildTableSchemaDetails(schemaEntry.SchemaJson, database, tableName, tableNotes);
         }
     }

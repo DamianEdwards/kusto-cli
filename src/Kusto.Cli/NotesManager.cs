@@ -215,6 +215,11 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, scope, id);
+        if (NoteGuidance.LooksLikeCorrection(config, scope, normalizedText, out var correctedRef))
+        {
+            _standardError.WriteLine(NoteGuidance.CreateCorrectionWarning(correctedRef));
+        }
+
         return new CliOutput
         {
             Message = $"Saved note {noteRef ?? id.ToString(CultureInfo.InvariantCulture)} to {scope}.",
@@ -229,7 +234,7 @@ public sealed class NotesManager(
     public async Task<CliOutput> AddSnippetAsync(KustoConfig config, NoteScope scope, string name, string text, string? description, CancellationToken cancellationToken)
     {
         var snippetName = KqlSnippets.ValidateName(name);
-        var normalizedText = ValidateNoteText(text);
+        var normalizedText = ValidateNoteText(text, warnIfLong: false);
         var normalizedDescription = KqlSnippets.ValidateDescription(description);
         KqlSnippets.ValidateText(normalizedText);
         var now = _timeProvider.GetUtcNow();
@@ -259,6 +264,11 @@ public sealed class NotesManager(
 
         var noteRef = NoteReferences.TryFormat(config, scope, id);
         var refText = noteRef ?? id.ToString(CultureInfo.InvariantCulture);
+        if (NoteGuidance.HasDateTimeLiteral(normalizedText))
+        {
+            _standardError.WriteLine(NoteGuidance.FixedDatesWarning);
+        }
+
         var lines = new List<string>
         {
             $"Saved KQL snippet '{snippetName}' as {refText} to {scope}.",
@@ -296,7 +306,7 @@ public sealed class NotesManager(
             throw new UserFacingException("Provide replacement note text, --description, or both.");
         }
 
-        var normalizedText = text is null ? null : ValidateNoteText(text);
+        var normalizedText = text is null ? null : ValidateNoteText(text, warnIfLong: false);
         var normalizedDescription = KqlSnippets.ValidateDescription(description);
         var now = _timeProvider.GetUtcNow();
         var updated = await _notesStore.UpdateAsync(config, document =>
@@ -327,6 +337,16 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, reference.Scope, reference.Id);
+        if (normalizedText is not null && !updated.IsKqlSnippet)
+        {
+            WarnIfLong(normalizedText);
+        }
+
+        if (normalizedText is not null && updated.IsKqlSnippet && NoteGuidance.HasDateTimeLiteral(normalizedText))
+        {
+            _standardError.WriteLine(NoteGuidance.FixedDatesWarning);
+        }
+
         return new CliOutput
         {
             Message = $"Updated note {noteRef ?? reference.Id.ToString(CultureInfo.InvariantCulture)} in {reference.Scope}.",
@@ -432,6 +452,13 @@ public sealed class NotesManager(
             var resolvedCluster = ClusterUtilities.ResolveClusterForUrl(config, clusterGroup.Key);
             var clusterLabel = NoteReferences.GetClusterLabel(config, clusterGroup.Key);
 
+            // Note scopes can come from imported files; never send a token to a host we don't recognize.
+            if (!ClusterUtilities.IsTrustedClusterUrl(config, clusterGroup.Key))
+            {
+                skipped.Add($"cluster '{clusterLabel}': not a saved cluster or a known Kusto host, so it wasn't contacted. Save it with 'kusto cluster add <name> {clusterGroup.Key}' to check it.");
+                continue;
+            }
+
             HashSet<string> liveDatabases;
             try
             {
@@ -446,22 +473,37 @@ public sealed class NotesManager(
 
             foreach (var databaseGroup in clusterGroup.GroupBy(item => item.Scope.Database!, StringComparer.OrdinalIgnoreCase))
             {
+                var tableScopes = databaseGroup.Where(item => item.Scope.Kind == NoteScopeKind.Table).ToList();
+                HashSet<string>? liveTables = null;
                 if (!liveDatabases.Contains(databaseGroup.Key))
                 {
-                    stale.AddRange(databaseGroup);
-                    continue;
+                    // '.show databases' only lists databases the caller can see now (expired JIT access, another
+                    // account, ...). Only Kusto's "entity not found" for the database itself proves it's gone.
+                    try
+                    {
+                        liveTables = await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
+                    }
+                    catch (Exception ex) when (KustoServiceErrorException.IsEntityNotFound(ex))
+                    {
+                        stale.AddRange(databaseGroup);
+                        continue;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(ex, "Skipping notes purge for {ClusterUrl}/{Database}.", clusterGroup.Key, databaseGroup.Key);
+                        skipped.Add($"database '{clusterLabel}/{databaseGroup.Key}': not visible to you and couldn't be checked ({ErrorMapper.Map(ex)})");
+                        continue;
+                    }
                 }
 
-                var tableScopes = databaseGroup.Where(item => item.Scope.Kind == NoteScopeKind.Table).ToList();
                 if (tableScopes.Count == 0)
                 {
                     continue;
                 }
 
-                HashSet<string> liveTables;
                 try
                 {
-                    liveTables = await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
+                    liveTables ??= await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -575,6 +617,10 @@ public sealed class NotesManager(
 
         var json = await File.ReadAllTextAsync(importPath, cancellationToken);
         var imported = ParseImportFile(json, importPath);
+        foreach (var clusterUrl in imported.Select(item => item.Scope.ClusterUrl).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ClusterUtilities.EnsureImportableClusterUrl(config, clusterUrl, $"Notes file '{importPath}'");
+        }
         var added = imported.Count == 0
             ? 0
             : await _notesStore.UpdateAsync(
@@ -701,7 +747,7 @@ public sealed class NotesManager(
         return chain;
     }
 
-    private string ValidateNoteText(string text)
+    private string ValidateNoteText(string text, bool warnIfLong = true)
     {
         var trimmed = text?.Trim() ?? string.Empty;
         if (trimmed.Length == 0)
@@ -715,13 +761,22 @@ public sealed class NotesManager(
                 $"Notes are limited to {MaxNoteLength.ToString("N0", CultureInfo.InvariantCulture)} characters; this one has {trimmed.Length.ToString("N0", CultureInfo.InvariantCulture)}. Split it into smaller, focused notes.");
         }
 
-        if (trimmed.Length > LongNoteWarningThreshold)
+        if (warnIfLong)
         {
-            _standardError.WriteLine(
-                $"kusto: warning: This note is {trimmed.Length.ToString("N0", CultureInfo.InvariantCulture)} characters. Long notes cost context in every future session; consider splitting into focused notes.");
+            WarnIfLong(trimmed);
         }
 
         return trimmed;
+    }
+
+    // Not used for KQL snippets: a reusable base query is meant to be long, and splitting it doesn't help.
+    private void WarnIfLong(string text)
+    {
+        if (text.Length > LongNoteWarningThreshold)
+        {
+            _standardError.WriteLine(
+                $"kusto: warning: This note is {text.Length.ToString("N0", CultureInfo.InvariantCulture)} characters. Long notes cost context in every future session; consider splitting into focused notes.");
+        }
     }
 
     private static NoteEntry FindNote(KustoConfig config, NotesDocument document, NoteReference reference)

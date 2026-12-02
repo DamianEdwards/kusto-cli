@@ -138,7 +138,7 @@ public static class CommandFactory
                             ["Agent workflow", "1. kusto context --format json"],
                             ["Agent workflow", "2. kusto notes show --cluster help --database Samples (add --table StormEvents for a table's notes)"],
                             ["Agent workflow", "3. kusto table show StormEvents --cluster help --database Samples"],
-                            ["Agent workflow", "4. kusto query \"StormEvents | take 5\" --cluster help --database Samples --format json"],
+                            ["Agent workflow", "4. kusto query \"StormEvents | take 5\" --cluster help --database Samples --format json --no-explorer-url (omits the Data Explorer link to save context; or set KUSTO_EXPLORER_URL=off)"],
                             ["Agent workflow", "5. Ask the user first, then save instructions for the next session (database-wide facts at --database scope): kusto notes add --cluster help --database Samples \"Prefer StormEvents for weather questions; State is upper case.\""],
                             ["Agent workflow", "6. Reusable KQL the user keeps pasting (ask first): kusto notes add --kql --name <name> --description \"...\" --cluster help --database Samples --file <path>; then kusto query --use <name> \"...\""],
                             ["Optional aliases", "aliases | clusters | db | databases | tables | note | ls | get | schema | rm | delete | edit | use | run | exec | --db | --limit | -f"]
@@ -1084,6 +1084,10 @@ public static class CommandFactory
         {
             Description = "How long Kusto may run the query, such as 90s, 10m, or 1h (max 1h). Sets the server timeout and how long the CLI waits. Default: Kusto's 4-minute limit."
         };
+        var noExplorerUrlOption = new Option<bool>("--no-explorer-url")
+        {
+            Description = $"Omit the Data Explorer link (webExplorerUrl), which encodes the whole query, from every output format. Saves context for AI agents. Same as {ExplorerUrlSettings.EnvironmentVariable}=off."
+        };
 
         queryCommand.Add(queryArgument);
         queryCommand.Add(queryFileOption);
@@ -1091,6 +1095,7 @@ public static class CommandFactory
         queryCommand.Add(databaseOption);
         queryCommand.Add(useOption);
         queryCommand.Add(timeoutOption);
+        queryCommand.Add(noExplorerUrlOption);
         queryCommand.Add(showStatsOption);
         queryCommand.Add(chartOption);
         queryCommand.Add(outputChartOption);
@@ -1104,6 +1109,7 @@ public static class CommandFactory
             var databaseName = parseResult.GetValue(databaseOption);
             var useValues = parseResult.GetValue(useOption);
             var timeoutValue = parseResult.GetValue(timeoutOption);
+            var noExplorerUrl = parseResult.GetValue(noExplorerUrlOption);
             var showStats = parseResult.GetValue(showStatsOption);
             var showChart = parseResult.GetValue(chartOption);
             var chartOutputPath = parseResult.GetValue(outputChartOption);
@@ -1139,14 +1145,29 @@ public static class CommandFactory
                 var snippetNames = KqlSnippets.ParseNames(useValues);
                 TimeSpan? timeout = timeoutValue is null ? null : KustoTimeouts.Parse(timeoutValue);
                 var resolvedCluster = runtime.ConnectionResolver.ResolveCluster(config, clusterReference);
-                var resolvedDatabase = runtime.ConnectionResolver.ResolveDatabase(config, resolvedCluster.Url, databaseName);
                 var query = await QueryTextResolver.ResolveAsync(
                     queryText,
                     queryFile,
                     Console.IsInputRedirected,
                     Console.In,
                     ct);
-                QueryValidator.EnsureNotControlCommand(query);
+                if (QueryValidator.GetLeadingControlCommand(query) is not null)
+                {
+                    // Name the exact replacement command; a missing database must not hide that advice.
+                    string? controlDatabase;
+                    try
+                    {
+                        controlDatabase = runtime.ConnectionResolver.ResolveDatabase(config, resolvedCluster.Url, databaseName);
+                    }
+                    catch (UserFacingException)
+                    {
+                        controlDatabase = null;
+                    }
+
+                    QueryValidator.EnsureNotControlCommand(query, config, resolvedCluster.Url, controlDatabase);
+                }
+
+                var resolvedDatabase = runtime.ConnectionResolver.ResolveDatabase(config, resolvedCluster.Url, databaseName);
                 QueryValidator.Validate(query);
                 if (snippetNames.Count > 0)
                 {
@@ -1245,7 +1266,9 @@ public static class CommandFactory
                 return new CliOutput
                 {
                     Table = suppressTable ? null : result.Table,
-                    WebExplorerUrl = result.WebExplorerUrl,
+                    WebExplorerUrl = ExplorerUrlSettings.IsEnabled(noExplorerUrl, Environment.GetEnvironmentVariable(ExplorerUrlSettings.EnvironmentVariable))
+                        ? result.WebExplorerUrl
+                        : null,
                     Statistics = result.Statistics,
                     Visualization = result.Visualization,
                     ChartHint = chartHint,

@@ -6,6 +6,24 @@ public sealed class UserFacingException(string message, Exception? innerExceptio
 {
 }
 
+/// <summary>
+/// Inner exception of a <see cref="UserFacingException"/> for a failed Kusto request, carrying the HTTP status and
+/// Kusto's error code (for example <c>BadRequest_EntityNotFound</c>) so callers can react to specific failures.
+/// </summary>
+public sealed class KustoServiceErrorException(int statusCode, string? errorCode)
+    : Exception($"Kusto returned HTTP {statusCode}{(errorCode is null ? string.Empty : $" ({errorCode})")}.")
+{
+    public const string EntityNotFound = "BadRequest_EntityNotFound";
+
+    public int StatusCode { get; } = statusCode;
+
+    public string? ErrorCode { get; } = errorCode;
+
+    public static bool IsEntityNotFound(Exception exception)
+        => exception is UserFacingException { InnerException: KustoServiceErrorException inner } &&
+            string.Equals(inner.ErrorCode, EntityNotFound, StringComparison.OrdinalIgnoreCase);
+}
+
 public static class ErrorMapper
 {
     public static string Map(Exception exception)

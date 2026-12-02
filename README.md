@@ -348,11 +348,12 @@ A ref is `<cluster>[/<database>[/<table>]]#<n>`, where `<cluster>` is the saved 
 - **Reads never use your defaults.** `notes list` (or just `kusto notes`) with no options lists every note; `notes show` with no options shows global notes. `--cluster` accepts a saved name, URL, host, or short name (see [Cluster references](#cluster-references)).
 - **Writes need an explicit scope.** `notes add` requires `--global`, `--cluster`, `--database`, or `--table`; the narrowest option picks the scope and a missing cluster/database falls back to your defaults. The output echoes the resolved scope.
 - **Write notes for the next session.** Phrase notes as instructions (for example "Prefer DeviceId over MachineId because ...") and save facts that apply to the whole database at `--database` scope; use `--table` only for facts about that one table.
+- **Keep notes durable.** Don't save one-off results or temporary time windows; they go stale and cost context in every later session. To fix a note, use `kusto notes update <ref>` instead of adding a correction. `notes add` prints a warning on stderr (and still saves) when the text starts with "Correction" or refers to another note (`note #2`, `help/Samples#2`).
 - **Bounded listings.** `notes list` returns an index (ref, scope, one-line summary, size, last update), 50 notes by default (`--take`). When truncated, a footer says how many were omitted. `--search` matches note text and scope names (space-separated terms must all match), `--exact-scope` skips descendant scopes, and `--full` includes full text. Use `--format json` for a structured `{ total, returned, truncated, notes }` result.
 - **Plain-text full notes.** `notes show` and `notes list --full` print each note as a header line (`--- <ref> (<scope> note) ---`, or `<scope> kql snippet <name>`) followed by its raw text, so long notes and snippets aren't padded into table cells. JSON output is unchanged.
 - **Inheritance.** `notes show --cluster C --database D --table T` shows global, cluster, database, and table notes together (`--no-inherited` for just the exact scope). `table show`, `database show`, and `cluster show` print notes for their own scope plus one line pointing to notes inherited from parent scopes.
-- **Size.** Keep the first line of a note a short summary. Notes over 2,000 characters print a warning; the limit is 16,000. Pass `-` as the text to read a multi-line note from stdin.
-- **Cleanup.** `notes clear` removes a scope and everything under it (`--all` for every note) and prompts unless `--force`. `notes purge` checks the live clusters and removes database and table notes whose database or table no longer exists; cluster and global notes are never purged, and clusters that can't be reached are skipped and reported. Databases you can no longer see are treated as missing, so review the prompt before confirming.
+- **Size.** Keep the first line of a note a short summary. Notes over 2,000 characters print a warning (KQL snippets don't, since a reusable base query can be long); the limit is 16,000 for both. Pass `-` as the text to read a multi-line note from stdin.
+- **Cleanup.** `notes clear` removes a scope and everything under it (`--all` for every note) and prompts unless `--force`. `notes purge` checks the live clusters and removes database and table notes whose database or table no longer exists; cluster and global notes are never purged, and clusters that can't be reached are skipped and reported. A database missing from `.show databases` is only treated as deleted when Kusto reports it doesn't exist; if you just can't see it right now (for example expired access or a different account), its notes are kept and reported as skipped. Purge only contacts saved clusters and https clusters on known Kusto domains, so a cluster URL from an imported file never receives your token; others are skipped. `notes import` and `table --import-offline-data` reject non-https cluster URLs unless the cluster is saved.
 
 `table notes` still works as a table-scoped alias for older scripts.
 
@@ -376,6 +377,7 @@ kusto notes update help/Samples#1 --description "Distinct US states with storm e
 ```
 
 - Snippet text must parse as statements a query can follow: each `let` ends with `;`. It's checked when saved or updated.
+- Snippets with fixed `datetime(...)` values go stale, so `notes add --kql` and `notes update` print a warning on stderr (and still save). Prefer a function with start/end parameters, such as `let events = (start:datetime, end:datetime) { T | where Timestamp between (start .. end) };`.
 - `query --use` resolves each name from the query's cluster and database with inheritance; the nearest scope wins (table, database, cluster, then global). A table snippet applies when only one table in the database defines that name, or when exactly one of the tables that define it appears in the query. Unknown names fail before anything is sent.
 - A snippet's description is its `--description`, or else a leading `//` comment block in its text. `notes list` shows snippets as `[kql <name>] <description>` (falling back to the first line) plus a ready-to-run `kusto query --use` command with the full cluster URL; `notes show` and `kusto context` show the description and command too (JSON adds `kind`, `name`, `description`, and `useCommand`).
 - After saving a snippet, `notes add` prints how to run it and suggests a database note saying when to use it, so the next session reaches for the snippet instead of rewriting the query.
@@ -388,7 +390,7 @@ kusto notes update help/Samples#1 --description "Distinct US states with storm e
 1. `kusto context --format json` — offline overview of configured clusters, defaults, known databases, and saved notes. See [Context](#context-start-here).
 2. `kusto notes list` (or `kusto notes`) for the index, and `kusto notes show --cluster <c> --database <d> [--table <t>]` — full text of the notes that apply, including global, cluster, and database notes.
 3. `kusto table show <t>` — schema, plus that table's notes.
-4. `kusto query "<kql>" --format json` — run the query.
+4. `kusto query "<kql>" --format json --no-explorer-url` — run the query. `--no-explorer-url` (or `KUSTO_EXPLORER_URL=off`) drops the Data Explorer link, which encodes the whole query (including `--use` snippets) and costs 1-2k characters per result, to save context.
 5. `kusto notes add ...` — only after asking the user, save durable facts they shared (which tables to use, key columns, filters, gotchas), written as instructions for the next session, at the [scope](#saved-notes) that fits: `--global` for everything, `--cluster`, `--database` for facts about the whole database, or `--table` for one table. Reusable KQL preambles the user keeps pasting can be saved (again, after asking) as [snippets](#saved-kql-snippets) with `--kql --name <name> --description "..."` and reused with `kusto query --use <name>`; add a database note saying when to use the snippet.
 
 ### Hints for agents and people
@@ -476,6 +478,7 @@ These options are available on all commands:
 | `--kql`, `--name <name>` | `notes add` | Save a named KQL snippet for `query --use`. `--kql` on `notes list` lists only snippets. |
 | `--description <text>` | `notes add --kql`, `notes update` | One line saying what a KQL snippet produces and when to use it. Without it, a leading `//` comment in the snippet is used. |
 | `--timeout <duration>` | `query` | Server and client timeout for the query, such as `90s`, `10m`, `1h`, or `00:10:00` (max `1h`). Default: Kusto's 4-minute limit. |
+| `--no-explorer-url` | `query` | Omit the Data Explorer link (`webExplorerUrl` in JSON, `Open in Web Explorer` in human/markdown) from every format. It encodes the whole query, so dropping it saves context for AI agents. Same as setting `KUSTO_EXPLORER_URL=off`. |
 | `--file <path>` | `notes add` | Read the note or snippet text from a file. Alias: `-f`. |
 | `--chart` | `query` | Render compatible query results as a chart for `human` or `markdown` output. Not supported with `json` or `csv`. |
 | `--output-chart <path>` | `query` | Write the rendered chart as a PNG to the given path. Works with any `--format`. For `human`/`markdown`/`json` the raw tabular data is suppressed and a chart-written confirmation is emitted on stdout. For `csv` the CSV stream stays on stdout and the chart-written confirmation goes to stderr. Path must end in `.png`. Parent directories are created automatically. |
@@ -644,7 +647,7 @@ kusto query "StormEvents | summarize Count=count() by State, bin(StartTime, 1h)"
 ```
 
 - `--timeout <duration>` (`90s`, `10m`, `1h`, or `00:10:00`) sets Kusto's `servertimeout` request option and how long the CLI waits (plus a 30-second margin). Without it, the CLI waits for Kusto's default 4-minute limit. A timeout error says how to narrow the query or raise `--timeout`.
-- `query` runs KQL queries only. Text that starts with a control command (such as `.show tables`) fails before anything is sent and points to `kusto database list`, `kusto table list`, or `kusto table show`. This keeps `kusto query` read-only rather than routing commands to the management endpoint.
+- `query` runs KQL queries only. Text that starts with a control command (such as `.show tables`) fails before anything is sent. When there's a direct equivalent, the error names the exact command for the resolved cluster and database: `.show tables | where TableName contains "x"` suggests `kusto table list --cluster <c> --database <d> --filter x` (`startswith`, `endswith`, and `==` map to the `^`/`$` [filter anchors](#--filter-semantics), and `take`/`limit` to `--take`), `.show databases` suggests `kusto database list`, and `.show table T [schema]` suggests `kusto table show T`. Otherwise it points to `kusto database list`, `kusto table list`, or `kusto table show`. This keeps `kusto query` read-only rather than routing commands to the management endpoint.
 
 ## Cluster references
 
@@ -673,14 +676,16 @@ kusto query "StormEvents | take 3" --cluster https://help.kusto.windows.net --da
 kusto query "StormEvents | summarize EventCount = count() by State | top 10 by EventCount desc" --cluster https://help.kusto.windows.net --database Samples --format csv > top-states.csv
 ```
 
-Human and markdown output show a short `Open in Web Explorer` link when available instead of printing the raw `webExplorerUrl`; JSON output still includes `webExplorerUrl`, and `--show-stats` adds `statistics`. CSV output is query-only and writes just the tabular result data to stdout, so `--chart` and `--show-stats` are rejected with `--format csv`.
+Human and markdown output show a short `Open in Web Explorer` link when available instead of printing the raw `webExplorerUrl`; JSON output still includes `webExplorerUrl`, and `--show-stats` adds `statistics`. `--no-explorer-url` (or `KUSTO_EXPLORER_URL=off`) omits the link from every format. CSV output is query-only and writes just the tabular result data to stdout, so `--chart` and `--show-stats` are rejected with `--format csv`.
 
 Kusto can report an execution failure after returning `200 OK` and some rows.
 The CLI rejects completion errors, cancellation, inline error rows, and failure
 records in query-status tables instead of returning partial results as success.
-These checks apply regardless of `--show-stats`; server diagnostic payloads are
-not included in the user-facing error. Any results from a failed request must
-not be used.
+These checks apply regardless of `--show-stats`. The error keeps Kusto's reason
+as one line (no stack trace): server timeouts point to `--timeout` and narrowing
+the query, and query limits (such as `E_QUERY_RESULT_SET_TOO_LARGE` or memory
+limits) point to `summarize`, `take`, or a narrower range. Any results from a
+failed request must not be used.
 
 ## Logging
 

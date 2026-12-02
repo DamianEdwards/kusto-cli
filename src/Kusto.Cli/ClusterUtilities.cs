@@ -94,6 +94,38 @@ public static class ClusterUtilities
     public static bool IsProxyHost(string host) => ProxyHosts.Contains(host);
 
     /// <summary>
+    /// Whether the CLI may contact (and send a token to) a cluster URL it found in stored data rather than one the user
+    /// typed: a saved cluster, or an https URL on a known Kusto cloud domain or proxy host. Bulk maintenance commands
+    /// such as <c>notes purge</c> skip anything else, so an imported scope can't steer a token to an arbitrary host.
+    /// </summary>
+    public static bool IsTrustedClusterUrl(KustoConfig config, string clusterUrl)
+    {
+        if (FindKnownCluster(config, clusterUrl) is not null)
+        {
+            return true;
+        }
+
+        return Uri.TryCreate(clusterUrl, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps &&
+            (IsProxyHost(uri.Host) || KustoCloudEnvironmentResolver.TryResolve(clusterUrl) is not null);
+    }
+
+    /// <summary>
+    /// Rejects non-https cluster URLs in imported files, unless the URL is a saved cluster (for example a local
+    /// emulator the user added on purpose).
+    /// </summary>
+    public static void EnsureImportableClusterUrl(KustoConfig config, string clusterUrl, string source)
+    {
+        if (Uri.TryCreate(clusterUrl, UriKind.Absolute, out var uri) &&
+            uri.Scheme != Uri.UriSchemeHttps &&
+            FindKnownCluster(config, clusterUrl) is null)
+        {
+            throw new UserFacingException(
+                $"{source} contains the cluster URL '{clusterUrl}', which doesn't use https. Only https cluster URLs (or saved clusters) can be imported.");
+        }
+    }
+
+    /// <summary>
     /// Resolves a <see cref="ResolvedCluster"/> (including any saved authentication
     /// descriptor) for a raw cluster URL. Used by maintenance paths that operate on
     /// stored cluster URLs rather than a user-supplied cluster reference so that the

@@ -8,9 +8,6 @@ namespace Kusto.Cli;
 
 public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider tokenProvider, ILogger<KustoHttpService> logger) : IKustoService
 {
-    private const string ExecutionFailureMessage =
-        "Kusto reported an execution failure or cancellation. The returned results must not be used.";
-
     private readonly HttpClient _httpClient = httpClient;
     private readonly ITokenProvider _tokenProvider = tokenProvider;
     private readonly ILogger<KustoHttpService> _logger = logger;
@@ -125,7 +122,9 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             {
                 var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
                 _logger.LogError("Kusto request to {Uri} failed with status code {StatusCode}. Body: {Body}", requestUri, (int)response.StatusCode, body);
-                throw new UserFacingException(CreateUserFacingError(response.StatusCode, body, cluster, database));
+                throw new UserFacingException(
+                    CreateUserFacingError(response.StatusCode, body, cluster, database),
+                    new KustoServiceErrorException((int)response.StatusCode, ExtractErrorCode(body)));
             }
 
             var responseBody = await response.Content.ReadAsStringAsync(timeoutSource.Token);
@@ -200,9 +199,12 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
                 }
             }
 
-            if (tables.Any(HasFailedQueryStatus))
+            foreach (var table in tables)
             {
-                throw new UserFacingException(ExecutionFailureMessage);
+                if (TryGetFailedQueryStatus(table, out var statusError))
+                {
+                    throw KustoExecutionErrors.CreateException(statusError);
+                }
             }
 
             return tables;
@@ -238,12 +240,11 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     }
 
     private static UserFacingException CreateExecutionFailure(JsonElement details)
-        => LooksLikeTimeout(details.GetRawText())
-            ? new UserFacingException($"{ExecutionFailureMessage} The query timed out. {KustoTimeouts.Guidance}")
-            : new UserFacingException(ExecutionFailureMessage);
+        => KustoExecutionErrors.CreateException(KustoExecutionErrors.Find(details));
 
-    private static bool HasFailedQueryStatus(ParsedKustoTable table)
+    private static bool TryGetFailedQueryStatus(ParsedKustoTable table, out KustoInlineError? error)
     {
+        error = null;
         var isStatusTable = string.Equals(table.TableKind, "QueryCompletionInformation", StringComparison.OrdinalIgnoreCase) ||
             (string.IsNullOrEmpty(table.TableKind) && string.Equals(table.TableName, "QueryStatus", StringComparison.OrdinalIgnoreCase));
         if (!isStatusTable)
@@ -251,22 +252,44 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             return false;
         }
 
-        for (var column = 0; column < table.Columns.Count; column++)
+        var severityColumn = FindColumn(table, "Severity");
+        var severityNameColumn = FindColumn(table, "SeverityName");
+        var descriptionColumn = FindColumn(table, "StatusDescription");
+        var codeColumn = FindColumn(table, "StatusCode");
+        foreach (var row in table.Rows)
         {
-            if (string.Equals(table.Columns[column], "Severity", StringComparison.OrdinalIgnoreCase) &&
-                table.Rows.Any(row => int.TryParse(row[column], out var severity) && severity <= 2))
+            var failed =
+                (severityColumn >= 0 && int.TryParse(row[severityColumn], out var severity) && severity <= 2) ||
+                (severityNameColumn >= 0 && string.Equals(row[severityNameColumn], "Error", StringComparison.OrdinalIgnoreCase));
+            if (!failed)
             {
-                return true;
+                continue;
             }
 
-            if (string.Equals(table.Columns[column], "SeverityName", StringComparison.OrdinalIgnoreCase) &&
-                table.Rows.Any(row => string.Equals(row[column], "Error", StringComparison.OrdinalIgnoreCase)))
+            var description = descriptionColumn >= 0 ? row[descriptionColumn] : null;
+            var code = codeColumn >= 0 ? row[codeColumn] : null;
+            if (!string.IsNullOrWhiteSpace(description) || !string.IsNullOrWhiteSpace(code))
             {
-                return true;
+                error = new KustoInlineError(string.IsNullOrWhiteSpace(code) ? null : code, description, null, null);
             }
+
+            return true;
         }
 
         return false;
+    }
+
+    private static int FindColumn(ParsedKustoTable table, string name)
+    {
+        for (var column = 0; column < table.Columns.Count; column++)
+        {
+            if (string.Equals(table.Columns[column], name, StringComparison.OrdinalIgnoreCase))
+            {
+                return column;
+            }
+        }
+
+        return -1;
     }
 
     private static ParsedKustoTable ParseTable(JsonElement tableElement)
@@ -299,7 +322,8 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             {
                 if (row.ValueKind == JsonValueKind.Object)
                 {
-                    throw new UserFacingException(ExecutionFailureMessage);
+                    // Kusto reports a failure mid-table as an object row, such as { "OneApiErrors": [...] }.
+                    throw CreateExecutionFailure(row);
                 }
 
                 if (row.ValueKind != JsonValueKind.Array)
@@ -377,6 +401,10 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         var detail = ExtractActionableDetail(responseBody);
         var targetContext = CreateTargetContext(cluster.Url, database);
         var isTimeoutStatus = statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout;
+        if (statusCode == HttpStatusCode.BadRequest && TryCreateLimitError(responseBody) is { } limitMessage)
+        {
+            return limitMessage;
+        }
         if (isTimeoutStatus || (statusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && LooksLikeTimeout(detail)))
         {
             return string.IsNullOrWhiteSpace(detail)
@@ -396,10 +424,71 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         };
     }
 
+    /// <summary>
+    /// Kusto's error code from a failed response: the <c>Code:</c> prefix of a text body (for example
+    /// <c>BadRequest_EntityNotFound: Request is invalid ...</c>) or <c>error.code</c> of a OneApiError JSON body.
+    /// </summary>
+    internal static string? ExtractErrorCode(string? responseBody)
+    {
+        var trimmed = responseBody?.TrimStart() ?? string.Empty;
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(trimmed);
+                return KustoExecutionErrors.Find(document.RootElement)?.Code;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        var colon = trimmed.IndexOf(':');
+        if (colon <= 0)
+        {
+            return null;
+        }
+
+        var candidate = trimmed[..colon];
+        return candidate.All(character => char.IsAsciiLetterOrDigit(character) || character == '_') && char.IsAsciiLetter(candidate[0])
+            ? candidate
+            : null;
+    }
+
     // Only the phrase Kusto uses for timeouts ("Request timed out", "Query execution has timed out"); a bare
     // "timeout" also matches identifiers such as a ConnectTimeout column in unrelated errors.
     private static bool LooksLikeTimeout(string? text)
         => text is not null && text.Contains("timed out", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Kusto rejects some over-limit queries with HTTP 400, as text ("LimitsExceeded: Request is invalid ...") or as a
+    /// OneApiError JSON body. Those get the same limit advice as limits reported inside a result stream.
+    /// </summary>
+    private static string? TryCreateLimitError(string responseBody)
+    {
+        const string LimitsPrefix = "LimitsExceeded:";
+        var trimmed = responseBody?.TrimStart() ?? string.Empty;
+        KustoInlineError? error = null;
+        if (trimmed.StartsWith(LimitsPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            error = new KustoInlineError("LimitsExceeded", ExtractActionableDetail(trimmed[LimitsPrefix.Length..]), null, null);
+        }
+        else if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(trimmed);
+                error = KustoExecutionErrors.Find(document.RootElement);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        return KustoExecutionErrors.IsLimit(error) ? KustoExecutionErrors.CreateRequestLimitMessage(error) : null;
+    }
 
     private static string CreateAccessDeniedError(ResolvedCluster cluster)
     {

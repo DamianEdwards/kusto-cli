@@ -14,6 +14,22 @@ public sealed class OfflineTableDataStore(
     private readonly SchemaCacheSettingsResolver _settingsResolver = settingsResolver;
     private readonly ILogger<OfflineTableDataStore> _logger = logger;
 
+    /// <summary>The active cache directory (config and environment applied), as a full path.</summary>
+    public string ResolveCacheDirectory(KustoConfig config) => _settingsResolver.ResolveCacheDirectory(config);
+
+    /// <summary>The platform default cache directory, or null when it can't be determined.</summary>
+    public string? TryResolveDefaultCacheDirectory()
+    {
+        try
+        {
+            return _settingsResolver.ResolveDefaultCacheDirectoryPath();
+        }
+        catch (Exception ex) when (ex is UserFacingException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     public async Task<DatabaseSchemaCacheEntry?> TryReadEntryAsync(
         KustoConfig config,
         string clusterUrl,
@@ -50,10 +66,61 @@ public sealed class OfflineTableDataStore(
         return entries;
     }
 
+    /// <summary>
+    /// Whether any cache entry still holds legacy table notes. Files without the property name are skipped without
+    /// being deserialized, so this stays cheap for large schema caches. Unreadable caches count as having none.
+    /// </summary>
+    public async Task<bool> HasLegacyTableNotesAsync(KustoConfig config, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var cacheDirectory = _settingsResolver.ResolveCacheDirectory(config);
+            if (!Directory.Exists(cacheDirectory))
+            {
+                return false;
+            }
+
+            foreach (var path in Directory.EnumerateFiles(cacheDirectory, "*.json", SearchOption.TopDirectoryOnly))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                byte[] bytes;
+                try
+                {
+                    bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogDebug(ex, "Ignoring unreadable offline table data entry at {CachePath}.", path);
+                    continue;
+                }
+
+                // Matches "tableNotes" and "TableNotes"; deserialize only the files that might hold notes.
+                if (bytes.AsSpan().IndexOf("ableNotes\""u8) >= 0 &&
+                    await TryReadEntryFromPathAsync(path, cancellationToken) is { TableNotes.Count: > 0 })
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UserFacingException)
+        {
+            _logger.LogDebug(ex, "Could not check the schema cache for legacy table notes.");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Writes a cache entry. Legacy table notes are dropped only when <paramref name="legacyNotesMigrated"/> says the
+    /// caller confirmed they're in the notes store (<see cref="INotesStore.EnsureMigratedAsync"/>); otherwise notes
+    /// on the entry, or already on disk for it, are kept so a rewrite can never lose them.
+    /// </summary>
     public async Task WriteEntryAsync(
         KustoConfig config,
         DatabaseSchemaCacheEntry cacheEntry,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool legacyNotesMigrated = false)
     {
         var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(cacheEntry.ClusterUrl);
         var cacheDirectory = _settingsResolver.ResolveCacheDirectory(config);
@@ -67,8 +134,20 @@ public sealed class OfflineTableDataStore(
         cacheEntry.CacheFormatVersion = CacheFormatVersion;
         cacheEntry.ClusterUrl = normalizedClusterUrl;
         cacheEntry.DatabaseName = cacheEntry.DatabaseName.Trim();
-        // Notes live in INotesStore; drop any legacy notes whenever an entry is rewritten.
-        cacheEntry.TableNotes = null;
+        if (legacyNotesMigrated)
+        {
+            cacheEntry.TableNotes = null;
+        }
+        else
+        {
+            var notes = OfflineTableDataStore.NormalizeLegacyNotes(cacheEntry.TableNotes);
+            if (notes.Count == 0 && await TryReadEntryFromPathAsync(cachePath, cancellationToken) is { TableNotes.Count: > 0 } existing)
+            {
+                notes = existing.TableNotes;
+            }
+
+            cacheEntry.TableNotes = notes.Count == 0 ? null : notes;
+        }
 
         var temporaryPath = Path.Combine(directory, $"{Path.GetFileName(cachePath)}.{Guid.NewGuid():N}.tmp");
 
