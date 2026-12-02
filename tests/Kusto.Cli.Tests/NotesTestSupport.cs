@@ -13,7 +13,7 @@ internal static class NotesTestSupport
         TextWriter? standardError = null,
         TimeSpan? lockTimeout = null)
     {
-        var legacyStore = new OfflineTableDataStore(resolver ?? new SchemaCacheSettingsResolver(), NullLogger<OfflineTableDataStore>.Instance);
+        var legacyStore = new OfflineTableDataStore(resolver ?? TestIsolation.CreateSchemaCacheResolver(), NullLogger<OfflineTableDataStore>.Instance);
         return new FileNotesStore(
             notesPath,
             legacyStore,

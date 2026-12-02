@@ -20,28 +20,38 @@ public sealed class TableSchemaProviderTests
                 "Table level docstring",
                 ("State", "System.String", "State docstring")));
         });
-        var provider = CreateProvider(service, CreateTemporaryDirectory(), ttlSeconds: 300);
+        var cacheDirectory = CreateTemporaryDirectory();
 
-        var details = await provider.GetTableSchemaDetailsAsync(
-            new KustoConfig
-            {
-                SchemaCache = new SchemaCacheConfig
+        try
+        {
+            var provider = CreateProvider(service, cacheDirectory, ttlSeconds: 300);
+
+            var details = await provider.GetTableSchemaDetailsAsync(
+                new KustoConfig
                 {
-                    Enabled = false
-                }
-            },
-            new ResolvedCluster(null, "https://help.kusto.windows.net"),
-            "Samples",
-            "StormEvents",
-            refreshOfflineData: false,
-            CancellationToken.None);
+                    SchemaCache = new SchemaCacheConfig
+                    {
+                        Enabled = false,
+                        Path = cacheDirectory
+                    }
+                },
+                new ResolvedCluster(null, "https://help.kusto.windows.net"),
+                "Samples",
+                "StormEvents",
+                refreshOfflineData: false,
+                CancellationToken.None);
 
-        Assert.Equal("StormEvents", details.Properties["TableName"]);
-        Assert.Equal("Table level docstring", details.Properties["DocString"]);
-        Assert.Equal("1", details.Properties["ColumnCount"]);
-        var row = Assert.Single(details.Columns.Rows);
-        Assert.Equal("State docstring", row[3]);
-        Assert.Single(service.ManagementCommands);
+            Assert.Equal("StormEvents", details.Properties["TableName"]);
+            Assert.Equal("Table level docstring", details.Properties["DocString"]);
+            Assert.Equal("1", details.Properties["ColumnCount"]);
+            var row = Assert.Single(details.Columns.Rows);
+            Assert.Equal("State docstring", row[3]);
+            Assert.Single(service.ManagementCommands);
+        }
+        finally
+        {
+            DeleteDirectory(cacheDirectory);
+        }
     }
 
     [Fact]
@@ -225,7 +235,7 @@ public sealed class TableSchemaProviderTests
 
         try
         {
-            var store = new OfflineTableDataStore(new SchemaCacheSettingsResolver(), NullLogger<OfflineTableDataStore>.Instance);
+            var store = new OfflineTableDataStore(TestIsolation.CreateSchemaCacheResolver(), NullLogger<OfflineTableDataStore>.Instance);
             var config = CreateCacheEnabledConfig(cacheDirectory, 300);
             await store.WriteEntryAsync(
                 config,
@@ -497,7 +507,7 @@ public sealed class TableSchemaProviderTests
         int ttlSeconds,
         TimeProvider? timeProvider = null)
     {
-        var resolver = new SchemaCacheSettingsResolver();
+        var resolver = TestIsolation.CreateSchemaCacheResolver();
         var store = new OfflineTableDataStore(resolver, NullLogger<OfflineTableDataStore>.Instance);
         return new TableSchemaProvider(
             service,

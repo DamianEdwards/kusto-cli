@@ -33,7 +33,7 @@ public sealed class ContextManagerTests : IDisposable
             SchemaCache = new SchemaCacheConfig { Path = Path.Combine(_root, "cache") }
         };
         _notesStore = NotesTestSupport.CreateStore(Path.Combine(_root, "notes.json"));
-        _offlineStore = new OfflineTableDataStore(new SchemaCacheSettingsResolver(), NullLogger<OfflineTableDataStore>.Instance);
+        _offlineStore = new OfflineTableDataStore(TestIsolation.CreateSchemaCacheResolver(), NullLogger<OfflineTableDataStore>.Instance);
     }
 
     public void Dispose() => NotesTestSupport.DeleteDirectory(_root);
@@ -225,7 +225,7 @@ public sealed class ContextManagerTests : IDisposable
     {
         await AddNoteAsync(NoteScope.ForDatabase(HelpUrl, "Samples"), "Samples note");
         var throwingKusto = new ThrowingKustoService();
-        var settingsResolver = new SchemaCacheSettingsResolver();
+        var settingsResolver = TestIsolation.CreateSchemaCacheResolver();
         using var runtime = new CliRuntime(
             NullLoggerFactory.Instance,
             NullLogger.Instance,
