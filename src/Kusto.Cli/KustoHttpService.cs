@@ -122,7 +122,9 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             {
                 var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
                 _logger.LogError("Kusto request to {Uri} failed with status code {StatusCode}. Body: {Body}", requestUri, (int)response.StatusCode, body);
-                throw new UserFacingException(CreateUserFacingError(response.StatusCode, body, cluster, database));
+                throw new UserFacingException(
+                    CreateUserFacingError(response.StatusCode, body, cluster, database),
+                    new KustoServiceErrorException((int)response.StatusCode, ExtractErrorCode(body)));
             }
 
             var responseBody = await response.Content.ReadAsStringAsync(timeoutSource.Token);
@@ -420,6 +422,38 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
                 ? "Kusto request failed. Verify the cluster, database, and your access."
                 : $"Kusto request failed: {detail}"
         };
+    }
+
+    /// <summary>
+    /// Kusto's error code from a failed response: the <c>Code:</c> prefix of a text body (for example
+    /// <c>BadRequest_EntityNotFound: Request is invalid ...</c>) or <c>error.code</c> of a OneApiError JSON body.
+    /// </summary>
+    internal static string? ExtractErrorCode(string? responseBody)
+    {
+        var trimmed = responseBody?.TrimStart() ?? string.Empty;
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(trimmed);
+                return KustoExecutionErrors.Find(document.RootElement)?.Code;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        var colon = trimmed.IndexOf(':');
+        if (colon <= 0)
+        {
+            return null;
+        }
+
+        var candidate = trimmed[..colon];
+        return candidate.All(character => char.IsAsciiLetterOrDigit(character) || character == '_') && char.IsAsciiLetter(candidate[0])
+            ? candidate
+            : null;
     }
 
     // Only the phrase Kusto uses for timeouts ("Request timed out", "Query execution has timed out"); a bare

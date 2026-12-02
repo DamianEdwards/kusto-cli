@@ -283,32 +283,92 @@ public sealed class NotesManagerTests : IDisposable
     [Fact]
     public async Task PurgeAsync_RemovesMissingDatabasesAndTablesAndSkipsUnreachableClusters()
     {
+        var commands = new List<string>();
         var service = new FakeKustoService((cluster, database, command) =>
         {
+            commands.Add($"{cluster.Url}|{database}|{command}");
             if (cluster.Url == OtherUrl)
             {
                 throw new HttpRequestException("unreachable");
             }
 
-            return command.StartsWith(".show databases", StringComparison.Ordinal)
-                ? new TabularData(["DatabaseName"], [["Samples"]])
-                : new TabularData(["TableName"], [["StormEvents"]]);
+            if (command.StartsWith(".show databases", StringComparison.Ordinal))
+            {
+                return new TabularData(["DatabaseName"], [["Samples"]]);
+            }
+
+            return database switch
+            {
+                "Gone" => throw EntityNotFound(),
+                "Hidden" => throw new UserFacingException("Kusto rejected this request because your identity does not have access.", new KustoServiceErrorException(403, "Forbidden")),
+                "TableAccessOnly" => new TabularData(["TableName"], [["Shared"]]),
+                _ => new TabularData(["TableName"], [["StormEvents"]])
+            };
         });
         var env = CreateEnvironment(kustoService: service);
         await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "StormEvents"), "Live table", default);
         await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Samples", "Dropped"), "Dropped table", default);
         await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Gone"), "Dropped database", default);
         await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "Gone", "T"), "Dropped database table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForDatabase(HelpUrl, "Hidden"), "No access right now", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "TableAccessOnly", "Shared"), "Visible table", default);
+        await env.Manager.AddAsync(_config, NoteScope.ForTable(HelpUrl, "TableAccessOnly", "Old"), "Dropped table 2", default);
         await env.Manager.AddAsync(_config, NoteScope.ForDatabase(OtherUrl, "Unknown"), "Unreachable", default);
         await env.Manager.AddAsync(_config, NoteScope.ForCluster(HelpUrl), "Cluster notes are never purged", default);
 
         var output = await env.Manager.PurgeAsync(_config, null, null, force: true, default);
 
-        Assert.StartsWith("Removed 3 notes saved for 1 database and 2 tables that no longer exist.", output.Message, StringComparison.Ordinal);
+        Assert.StartsWith("Removed 4 notes saved for 1 database and 3 tables that no longer exist.", output.Message, StringComparison.Ordinal);
         Assert.Contains("cluster 'other.kusto.windows.net'", output.Message, StringComparison.Ordinal);
+        Assert.Contains("database 'help/Hidden': not visible to you and couldn't be checked", output.Message, StringComparison.Ordinal);
         var remaining = (await env.Store.ReadAsync(_config, default)).Scopes.SelectMany(scope => scope.Notes).Select(note => note.Text);
-        Assert.Equal(["Live table", "Unreachable", "Cluster notes are never purged"], remaining);
+        Assert.Equal(["Live table", "No access right now", "Visible table", "Unreachable", "Cluster notes are never purged"], remaining);
+        Assert.Single(commands, command => command == $"{HelpUrl}|TableAccessOnly|.show tables | project TableName");
     }
+
+    [Fact]
+    public async Task PurgeAsync_NeverContactsUnrecognizedClustersFromStoredNotes()
+    {
+        var contacted = new List<string>();
+        var service = new FakeKustoService((cluster, _, _) =>
+        {
+            contacted.Add(cluster.Url);
+            throw EntityNotFound();
+        });
+        var env = CreateEnvironment(kustoService: service);
+        var file = Path.Combine(_root, "imported.json");
+        await File.WriteAllTextAsync(file, """
+            { "formatVersion": 1, "scopes": [
+              { "clusterUrl": "https://attacker.example.com", "database": "db", "notes": [{ "text": "Imported" }] }
+            ] }
+            """);
+        await env.Manager.ImportAsync(_config, file, default);
+
+        var output = await env.Manager.PurgeAsync(_config, null, null, force: true, default);
+
+        Assert.Empty(contacted);
+        Assert.Contains("cluster 'attacker.example.com': not a saved cluster or a known Kusto host", output.Message, StringComparison.Ordinal);
+        Assert.Equal(1, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Theory]
+    [InlineData("""{ "formatVersion": 1, "scopes": [{ "clusterUrl": "http://attacker.example.com", "database": "db", "notes": [{ "text": "x" }] }] }""")]
+    [InlineData("""{ "formatVersion": 2, "entries": [], "notes": { "scopes": [{ "clusterUrl": "http://help.kusto.windows.net", "notes": [{ "text": "x" }] }] } }""")]
+    [InlineData("""{ "formatVersion": 1, "entries": [{ "clusterUrl": "http://help.kusto.windows.net", "databaseName": "Samples", "tableNotes": { "T": ["x"] } }] }""")]
+    public async Task ImportAsync_RejectsNonHttpsClusterUrls(string json)
+    {
+        var env = CreateEnvironment();
+        var file = Path.Combine(_root, "http.json");
+        await File.WriteAllTextAsync(file, json);
+
+        var error = await Assert.ThrowsAsync<UserFacingException>(() => env.Manager.ImportAsync(_config, file, default));
+
+        Assert.Contains("doesn't use https", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    private static UserFacingException EntityNotFound()
+        => new("Kusto rejected the query or command.", new KustoServiceErrorException(400, KustoServiceErrorException.EntityNotFound));
 
     [Fact]
     public async Task ExportThenImport_RoundTripsWithoutDuplicates()

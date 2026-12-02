@@ -50,6 +50,51 @@ public sealed class OfflineTableDataStore(
         return entries;
     }
 
+    /// <summary>
+    /// Whether any cache entry still holds legacy table notes. Files without the property name are skipped without
+    /// being deserialized, so this stays cheap for large schema caches. Unreadable caches count as having none.
+    /// </summary>
+    public async Task<bool> HasLegacyTableNotesAsync(KustoConfig config, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var cacheDirectory = _settingsResolver.ResolveCacheDirectory(config);
+            if (!Directory.Exists(cacheDirectory))
+            {
+                return false;
+            }
+
+            foreach (var path in Directory.EnumerateFiles(cacheDirectory, "*.json", SearchOption.TopDirectoryOnly))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                byte[] bytes;
+                try
+                {
+                    bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogDebug(ex, "Ignoring unreadable offline table data entry at {CachePath}.", path);
+                    continue;
+                }
+
+                // Matches "tableNotes" and "TableNotes"; deserialize only the files that might hold notes.
+                if (bytes.AsSpan().IndexOf("ableNotes\""u8) >= 0 &&
+                    await TryReadEntryFromPathAsync(path, cancellationToken) is { TableNotes.Count: > 0 })
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UserFacingException)
+        {
+            _logger.LogDebug(ex, "Could not check the schema cache for legacy table notes.");
+            return false;
+        }
+    }
+
     public async Task WriteEntryAsync(
         KustoConfig config,
         DatabaseSchemaCacheEntry cacheEntry,

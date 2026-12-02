@@ -1050,6 +1050,34 @@ public sealed class KustoHttpServiceTests
     }
 
     [Fact]
+    public async Task ExecuteManagementCommandAsync_OnMissingDatabase_ExposesEntityNotFoundCode()
+    {
+        // Recorded from the public help cluster for '.show tables' against a database that doesn't exist.
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("BadRequest_EntityNotFound: Request is invalid and cannot be executed.\r\nError details:\r\nClientRequestId='test', ActivityId='test', Timestamp='2026-12-02T18:10:00Z'.")
+        });
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteManagementCommandAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "NoSuchDb", ".show tables", null, CancellationToken.None));
+
+        Assert.True(KustoServiceErrorException.IsEntityNotFound(exception));
+        Assert.DoesNotContain("400", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("General_BadRequest: Request is invalid and cannot be executed.", "General_BadRequest")]
+    [InlineData("""{ "error": { "code": "Forbidden", "message": "Principal is not authorized." } }""", "Forbidden")]
+    [InlineData("Semantic error: 'x' could not be resolved.", null)]
+    [InlineData("", null)]
+    public void ExtractErrorCode_ReadsTextPrefixOrJsonCode(string body, string? expected)
+    {
+        Assert.Equal(expected, KustoHttpService.ExtractErrorCode(body));
+    }
+
+    [Fact]
     public async Task ExecuteQueryAsync_WhenServerReportsTimeout_AddsTimeoutGuidance()
     {
         var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.RequestTimeout)

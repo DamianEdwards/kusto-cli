@@ -262,6 +262,7 @@ public sealed class TableOfflineDataManager(
             }
 
             var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(entry.ClusterUrl);
+            ClusterUtilities.EnsureImportableClusterUrl(config, normalizedClusterUrl, $"Offline data file '{importPath}'");
             var databaseName = entry.DatabaseName.Trim();
 
             if (payload.FormatVersion == 1)
@@ -308,6 +309,11 @@ public sealed class TableOfflineDataManager(
                 catch (UserFacingException ex)
                 {
                     throw new UserFacingException($"The offline data import file contains an invalid note scope: {ex.Message}", ex);
+                }
+
+                if (scope.ClusterUrl is not null)
+                {
+                    ClusterUtilities.EnsureImportableClusterUrl(config, scope.ClusterUrl, $"Offline data file '{importPath}'");
                 }
 
                 importedNotes.AddRange((scopeEntry.Notes ?? [])
@@ -358,6 +364,7 @@ public sealed class TableOfflineDataManager(
 
         var changedDatabases = 0;
         var removedTables = 0;
+        var untrustedClusters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var entry in entries)
         {
@@ -368,6 +375,13 @@ public sealed class TableOfflineDataManager(
             {
                 await _offlineTableDataStore.DeleteEntryAsync(config, entry.ClusterUrl, entry.DatabaseName, cancellationToken);
                 changedDatabases++;
+                continue;
+            }
+
+            // Cache entries can come from imported files; never send a token to a host we don't recognize.
+            if (!ClusterUtilities.IsTrustedClusterUrl(config, entry.ClusterUrl))
+            {
+                untrustedClusters.Add(entry.ClusterUrl);
                 continue;
             }
 
@@ -395,6 +409,11 @@ public sealed class TableOfflineDataManager(
         var message = removedTables == 0
             ? "No stale offline table data was found."
             : $"Purged offline data for {removedTables.ToString(CultureInfo.InvariantCulture)} tables across {changedDatabases.ToString(CultureInfo.InvariantCulture)} databases.";
+        if (untrustedClusters.Count > 0)
+        {
+            message += $" Skipped {string.Join(", ", untrustedClusters.Order(StringComparer.OrdinalIgnoreCase).Select(url => $"'{url}'"))}: not a saved cluster or a known Kusto host. Save it with 'kusto cluster add <name> <url>' to check it.";
+        }
+
         return new CliOutput
         {
             Message = AppendNotesKept(message, notesDocument.CountNotes() > 0)

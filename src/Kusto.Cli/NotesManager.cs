@@ -452,6 +452,13 @@ public sealed class NotesManager(
             var resolvedCluster = ClusterUtilities.ResolveClusterForUrl(config, clusterGroup.Key);
             var clusterLabel = NoteReferences.GetClusterLabel(config, clusterGroup.Key);
 
+            // Note scopes can come from imported files; never send a token to a host we don't recognize.
+            if (!ClusterUtilities.IsTrustedClusterUrl(config, clusterGroup.Key))
+            {
+                skipped.Add($"cluster '{clusterLabel}': not a saved cluster or a known Kusto host, so it wasn't contacted. Save it with 'kusto cluster add <name> {clusterGroup.Key}' to check it.");
+                continue;
+            }
+
             HashSet<string> liveDatabases;
             try
             {
@@ -466,22 +473,37 @@ public sealed class NotesManager(
 
             foreach (var databaseGroup in clusterGroup.GroupBy(item => item.Scope.Database!, StringComparer.OrdinalIgnoreCase))
             {
+                var tableScopes = databaseGroup.Where(item => item.Scope.Kind == NoteScopeKind.Table).ToList();
+                HashSet<string>? liveTables = null;
                 if (!liveDatabases.Contains(databaseGroup.Key))
                 {
-                    stale.AddRange(databaseGroup);
-                    continue;
+                    // '.show databases' only lists databases the caller can see now (expired JIT access, another
+                    // account, ...). Only Kusto's "entity not found" for the database itself proves it's gone.
+                    try
+                    {
+                        liveTables = await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
+                    }
+                    catch (Exception ex) when (KustoServiceErrorException.IsEntityNotFound(ex))
+                    {
+                        stale.AddRange(databaseGroup);
+                        continue;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(ex, "Skipping notes purge for {ClusterUrl}/{Database}.", clusterGroup.Key, databaseGroup.Key);
+                        skipped.Add($"database '{clusterLabel}/{databaseGroup.Key}': not visible to you and couldn't be checked ({ErrorMapper.Map(ex)})");
+                        continue;
+                    }
                 }
 
-                var tableScopes = databaseGroup.Where(item => item.Scope.Kind == NoteScopeKind.Table).ToList();
                 if (tableScopes.Count == 0)
                 {
                     continue;
                 }
 
-                HashSet<string> liveTables;
                 try
                 {
-                    liveTables = await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
+                    liveTables ??= await GetNamesAsync(resolvedCluster, databaseGroup.Key, ".show tables | project TableName", "TableName", cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -595,6 +617,10 @@ public sealed class NotesManager(
 
         var json = await File.ReadAllTextAsync(importPath, cancellationToken);
         var imported = ParseImportFile(json, importPath);
+        foreach (var clusterUrl in imported.Select(item => item.Scope.ClusterUrl).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ClusterUtilities.EnsureImportableClusterUrl(config, clusterUrl, $"Notes file '{importPath}'");
+        }
         var added = imported.Count == 0
             ? 0
             : await _notesStore.UpdateAsync(

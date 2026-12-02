@@ -156,4 +156,32 @@ public sealed class ClusterUtilitiesTests
         Assert.Equal(adeUrl, normalized.Clusters[0].Url);
         Assert.True(normalized.DefaultDatabases.ContainsKey(adeUrl));
     }
+
+    [Theory]
+    [InlineData("help")]
+    [InlineData("help.westus")]
+    [InlineData("help.kusto.windows.net")]
+    [InlineData("adx.contoso.com")]
+    [InlineData("ade.loganalytics.io")]
+    public void ResolveClusterReference_ShortNamesAndBareHosts_AlwaysUseHttps(string reference)
+    {
+        var resolved = ClusterUtilities.ResolveClusterReference(new KustoConfig(), reference);
+
+        Assert.StartsWith("https://", resolved.Url, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://help.kusto.windows.net", true)]
+    [InlineData("https://mycluster.westus.kusto.usgovcloudapi.net", true)]
+    [InlineData("https://ade.loganalytics.io/subscriptions/x", true)]
+    [InlineData("https://saved.contoso.com", true)]
+    [InlineData("http://help.kusto.windows.net", false)]
+    [InlineData("https://attacker.example.com", false)]
+    [InlineData("https://help.kusto.windows.net.attacker.example.com", false)]
+    public void IsTrustedClusterUrl_AllowsSavedOrKnownHttpsKustoHosts(string url, bool expected)
+    {
+        var config = new KustoConfig { Clusters = [new KnownCluster { Name = "saved", Url = "https://saved.contoso.com" }] };
+
+        Assert.Equal(expected, ClusterUtilities.IsTrustedClusterUrl(config, url));
+    }
 }

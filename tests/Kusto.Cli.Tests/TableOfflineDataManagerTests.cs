@@ -183,6 +183,34 @@ public sealed class TableOfflineDataManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task PurgeOfflineDataAsync_SkipsUnrecognizedClusters()
+    {
+        var (manager, _, config) = CreateEnvironment("a", _ => throw new InvalidOperationException("Must not contact the cluster."));
+        var entry = CreateSchemaEntry(Database, "StormEvents");
+        entry.ClusterUrl = "https://attacker.example.com";
+        await CreateStore().WriteEntryAsync(config, entry, CancellationToken.None);
+
+        var output = await manager.PurgeOfflineDataAsync(config, CancellationToken.None);
+
+        Assert.Contains("Skipped 'https://attacker.example.com': not a saved cluster or a known Kusto host.", output.Message, StringComparison.Ordinal);
+        Assert.NotNull(await CreateStore().TryReadEntryAsync(config, "https://attacker.example.com", Database, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ImportOfflineDataAsync_RejectsNonHttpsClusterUrls()
+    {
+        var (manager, _, config) = CreateEnvironment("a");
+        var file = Path.Combine(_root, "http-offline.json");
+        await File.WriteAllTextAsync(file, """
+            { "formatVersion": 2, "entries": [{ "clusterUrl": "http://attacker.example.com", "databaseName": "db", "schemaJson": "{}" }] }
+            """);
+
+        var error = await Assert.ThrowsAsync<UserFacingException>(() => manager.ImportOfflineDataAsync(config, file, CancellationToken.None));
+
+        Assert.Contains("doesn't use https", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ClearTableNotesAsync_WithoutTable_ClearsOnlyTableScopes()
     {
         var (manager, notesStore, config) = CreateEnvironment("a");
