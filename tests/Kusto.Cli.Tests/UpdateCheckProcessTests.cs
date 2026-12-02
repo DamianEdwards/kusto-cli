@@ -159,6 +159,8 @@ public sealed class UpdateCheckProcessTests
             }
             info.Environment[AppIdentity.HomeEnvVar] = _root;
             info.Environment["KUSTO_CONFIG_PATH"] = Path.Combine(_root, "config.json");
+            info.Environment[AppPaths.NotesPathEnvVar] = Path.Combine(_root, "notes.json");
+            info.Environment[SchemaCacheSettingsResolver.CachePathEnvironmentVariable] = Path.Combine(_root, "schema-cache");
             info.Environment[AppIdentity.UpdateSourceEnvVar] = _root;
             info.Environment[AppIdentity.DisableSelfUpdatesEnvVar] = DisableUpdates ? "1" : "0";
             // These tests assert on stderr; keep agent-addressed hints from the test host's environment out of it.

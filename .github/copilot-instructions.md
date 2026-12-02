@@ -111,6 +111,7 @@ There is no separate lint command configured in this repository.
    - Show hints to humans too; when an agent is detected, address it ("AI agents: ...") and always tell it to ask the user before saving notes.
    - Every hint includes a copy-pasteable command with resolved names (`NoteReferences.GetClusterLabel`, `NotesManager.BuildShowCommand`).
    - Tests that spawn the CLI and assert on stderr must set `KUSTO_HINTS=off`, since the test host may itself be an agent.
+   - The test assembly's `TestIsolation` module initializer points `KUSTO_HOME`, `KUSTO_CONFIG_PATH`, `KUSTO_NOTES_PATH`, and `KUSTO_SCHEMA_CACHE_PATH` at a per-process temp root so tests never touch real user state. Tests that change these variables must restore them and run in the non-parallel `Console` collection; tests that rely on `schemaCache.path` from config should use `TestIsolation.CreateSchemaCacheResolver()` (the environment variable otherwise wins).
 
 8. **Destructive offline-data actions must confirm unless forced**
    - `notes clear`, `notes purge`, `table notes --clear`, `table --purge-offline-data`, and `table --clear-offline-data` should prompt unless `--force` is supplied.

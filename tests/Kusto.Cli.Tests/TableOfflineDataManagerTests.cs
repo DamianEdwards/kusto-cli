@@ -328,7 +328,7 @@ public sealed class TableOfflineDataManagerTests : IDisposable
     }
 
     private static OfflineTableDataStore CreateStore()
-        => new(new SchemaCacheSettingsResolver(), NullLogger<OfflineTableDataStore>.Instance);
+        => new(TestIsolation.CreateSchemaCacheResolver(), NullLogger<OfflineTableDataStore>.Instance);
 
     private static DatabaseSchemaCacheEntry CreateSchemaEntry(string database, params string[] tables)
     {
