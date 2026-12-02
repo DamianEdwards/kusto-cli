@@ -141,6 +141,11 @@ public sealed class CliRuntime(
     public IConfirmationPrompt ConfirmationPrompt { get; } = confirmationPrompt;
     public IOutputFormatter OutputFormatter { get; } = outputFormatter;
 
+    /// <summary>Hints to show on stderr after the command succeeds.</summary>
+    public HintCollector Hints { get; init; } = new(null);
+
+    internal HintEmitter? HintEmitter { get; init; }
+
     private readonly IDisposable[] _additionalDisposables = additionalDisposables ?? [];
 
     public void Dispose()

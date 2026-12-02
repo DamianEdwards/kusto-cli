@@ -188,6 +188,9 @@ public sealed class KustoConfig
     public Dictionary<string, string> DefaultDatabases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public SchemaCacheConfig SchemaCache { get; set; } = new();
     public bool IncludePrereleaseUpdates { get; set; }
+    /// <summary><c>on</c> (default) or <c>off</c>. The <c>KUSTO_HINTS</c> environment variable takes precedence.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Hints { get; set; }
 }
 
 public sealed class KnownCluster
