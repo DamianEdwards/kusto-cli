@@ -737,7 +737,7 @@ public sealed class NotesManager(
     private static bool HasProperty(JsonElement element, string name)
         => element.EnumerateObject().Any(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    private static IEnumerable<ScopedNote> EnumerateOrdered(KustoConfig config, NotesDocument document)
+    internal static IEnumerable<ScopedNote> EnumerateOrdered(KustoConfig config, NotesDocument document)
     {
         return document.Scopes
             .Select(entry => (Entry: entry, Scope: entry.GetScope()))
@@ -845,7 +845,7 @@ public sealed class NotesManager(
         return descendants.Count == 0 ? string.Empty : $" (including {string.Join(" and ", descendants)} notes)";
     }
 
-    private static NoteListItem ToListItem(KustoConfig config, ScopedNote item, bool includeText)
+    internal static NoteListItem ToListItem(KustoConfig config, ScopedNote item, bool includeText)
     {
         return new NoteListItem
         {
@@ -860,7 +860,7 @@ public sealed class NotesManager(
         };
     }
 
-    private static NoteScopeInfo ToScopeInfo(KustoConfig config, NoteScope scope)
+    internal static NoteScopeInfo ToScopeInfo(KustoConfig config, NoteScope scope)
     {
         return new NoteScopeInfo
         {
@@ -891,14 +891,14 @@ public sealed class NotesManager(
             KustoJsonSerializerContext.Default.NoteListItem);
     }
 
-    private static string QuoteArgument(string value)
+    internal static string QuoteArgument(string value)
     {
         return value.Any(character => char.IsWhiteSpace(character) || character is '"' or '\'')
             ? $"\"{value.Replace("\"", "\\\"", StringComparison.Ordinal)}\""
             : value;
     }
 
-    private static string FormatCount(int count, string noun)
+    internal static string FormatCount(int count, string noun)
         => $"{count.ToString(CultureInfo.InvariantCulture)} {(count == 1 ? noun : noun + "s")}";
 
     private static string JoinLines(string first, string? second)
@@ -912,5 +912,5 @@ public sealed class NotesManager(
         }
     }
 
-    private sealed record ScopedNote(NoteScope Scope, int Id, NoteEntry Note);
+    internal sealed record ScopedNote(NoteScope Scope, int Id, NoteEntry Note);
 }

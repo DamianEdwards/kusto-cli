@@ -21,12 +21,12 @@ There is no separate lint command configured in this repository.
 
 ### 1) CLI composition and command wiring
 - `src/Kusto.Cli/Program.cs` is the minimal entry point: it builds the root command via `CommandFactory.CreateRootCommand()` and invokes parsing/execution.
-- `src/Kusto.Cli/CommandFactory.cs` defines the command surface (`cluster`, `database`, `table`, `query`) and binds each action through `CliRunner.RunAsync(...)`; `src/Kusto.Cli/NotesCommands.cs` builds the `notes` group (alias `note`) and its scope-resolution rules, and `MaintenanceCommands.cs` builds `config`/`update`/`completions`.
+- `src/Kusto.Cli/CommandFactory.cs` defines the command surface (`cluster`, `database`, `table`, `query`) and binds each action through `CliRunner.RunAsync(...)`; `src/Kusto.Cli/NotesCommands.cs` builds the `notes` group (alias `note`) and its scope-resolution rules, `ContextCommands.cs` builds `context`, and `MaintenanceCommands.cs` builds `config`/`update`/`completions`.
 
 ### 2) Runtime composition and execution flow
 - `src/Kusto.Cli/CliRunner.cs` is the command execution wrapper: it parses common options (`--format`, `--log-level`), constructs runtime dependencies, formats output, and centralizes error handling.
-- `CliRunner.CreateRuntime(...)` wires `FileConfigStore`, `KustoConnectionResolver`, `AzureTokenProvider`, `KustoHttpService`, `OfflineTableDataStore`, `FileNotesStore`, `TableSchemaProvider`, `TableOfflineDataManager`, `NotesManager`, the confirmation prompt, and `OutputFormatter` into a `CliRuntime`.
-- `src/Kusto.Cli/Contracts.cs` defines the core interfaces (`IConfigStore`, `IKustoService`, `IKustoConnectionResolver`, `ITableSchemaProvider`, `ITableOfflineDataManager`, `INotesStore`, `INotesManager`, `IConfirmationPrompt`, `IOutputFormatter`) and the `CliRuntime` container.
+- `CliRunner.CreateRuntime(...)` wires `FileConfigStore`, `KustoConnectionResolver`, `AzureTokenProvider`, `KustoHttpService`, `OfflineTableDataStore`, `FileNotesStore`, `TableSchemaProvider`, `TableOfflineDataManager`, `NotesManager`, `ContextManager`, the confirmation prompt, and `OutputFormatter` into a `CliRuntime`.
+- `src/Kusto.Cli/Contracts.cs` defines the core interfaces (`IConfigStore`, `IKustoService`, `IKustoConnectionResolver`, `ITableSchemaProvider`, `ITableOfflineDataManager`, `INotesStore`, `INotesManager`, `IContextManager`, `IConfirmationPrompt`, `IOutputFormatter`) and the `CliRuntime` container.
 
 ### 3) Data/config and connection resolution
 - `src/Kusto.Cli/FileConfigStore.cs` persists config to `%USERPROFILE%\.kusto\config.json` (or `KUSTO_CONFIG_PATH` override).
@@ -36,6 +36,7 @@ There is no separate lint command configured in this repository.
 - `src/Kusto.Cli/TableSchemaProvider.cs` reads/refreshes cached schema data for `table show`, while `src/Kusto.Cli/TableOfflineDataManager.cs` owns `table notes` and offline-data import/export/purge/clear flows.
 - `src/Kusto.Cli/FileNotesStore.cs` (`INotesStore`) persists user-authored notes in `<app home>/notes.json` (`AppPaths.GetNotesPath()`, `KUSTO_NOTES_PATH` override). Notes are scoped global/cluster/database/table (`NoteScope`, `NotesDocument` in `NotesModels.cs`). Reads are lock-free; writes take `notes.json.lock` and replace the file atomically. First access migrates legacy schema-cache table notes (backup file + `migrations` marker as commit point).
 - `src/Kusto.Cli/NotesManager.cs` (`INotesManager`) implements `notes list/show/add/update/delete/clear/purge/export/import` on top of `INotesStore`, plus the inline-notes and inherited-notes pointer helpers used by `cluster show`, `database show`, and `table show`. `src/Kusto.Cli/NoteReferences.cs` formats/parses compact refs (`global#1`, `<cluster>[/<db>[/<table>]]#<n>`, cluster = saved name else host) and resolves cluster names/URLs/hosts without applying defaults.
+- `src/Kusto.Cli/ContextManager.cs` (`IContextManager`) builds `kusto context`: an offline overview from config, `OfflineTableDataStore` entries, and `INotesStore` only (never `IKustoService`, tokens, or HTTP). Sections (defaults, global notes, clusters, known databases, focused notes, notes index, next steps) are filled greedily in that priority order until the rendered output of the chosen format reaches `--max-chars` (default 4000); human length is measured by mirroring Hex1b text normalization instead of rendering each candidate. Context JSON is compact (`ContextResult`, unindented, nulls omitted).
 
 ### 4) Kusto transport layer
 - `src/Kusto.Cli/KustoHttpService.cs` calls Kusto REST endpoints:
