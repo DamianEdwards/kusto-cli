@@ -57,6 +57,11 @@ public sealed class HintCollector(DetectedAgent? agent)
     }
 
     public void RecordContextRun() => ContextRunRecorded = true;
+
+    /// <summary>True when the command opted out of the <c>context</c> hint (for example <c>kusto notes</c>).</summary>
+    public bool ContextHintSuppressed { get; private set; }
+
+    public void SuppressContextHint() => ContextHintSuppressed = true;
 }
 
 public sealed class HintState

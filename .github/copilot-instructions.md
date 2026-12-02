@@ -53,6 +53,7 @@ There is no separate lint command configured in this repository.
 - `src/Kusto.Cli/KustoConsoleFormatter.cs` and `src/Kusto.Cli/ConsoleStyling.cs` apply console styling (light-gray logs, red errors, ANSI-aware behavior).
 - `src/Kusto.Cli/Hints.cs`: command handlers add `CliHint`s to `CliRuntime.Hints` (`HintCollector`); on success only, `CliRunner.RunAsync` emits at most 2 to stderr (prefix `kusto hint: `) after stdout and before the update notice. Hints are on by default (`KUSTO_HINTS` env wins over `"hints"` in config.json), throttled per (hint id, scope) via best-effort `<app home>/hint-state.json`, and must be computed from local state only. Never write hints to stdout.
 - `src/Kusto.Cli/AgentEnvironment.cs` detects AI coding agents from environment variables (kept in sync with the Aspire CLI / .NET SDK lists). Detection only changes hint wording; it must not change stdout or command behavior.
+- `src/Kusto.Cli/NoteHints.cs` builds the hint kinds: `notes-available` (`query`, `table list`, `database show`; skips scopes the command already prints or points to on stdout; for `query`, table notes match by case-insensitive whole-identifier tokens against noted table names, no KQL parsing), `save-notes` (`query` against a database with no database/table notes), and `context` (agents only; added centrally by `CliRunner`, suppressed by `notes` commands via `HintCollector.SuppressContextHint()` and by `kusto context` via `RecordContextRun()`). Hint failures are caught and logged, never surfaced.
 
 ### 6) Chart rendering pipeline
 - `src/Kusto.Cli/KustoVisualizationExtractor.cs` parses Kusto `render` annotations from query responses into `QueryVisualization`.
@@ -98,12 +99,17 @@ There is no separate lint command configured in this repository.
    - Note read commands (`notes list`, `notes show` without a ref) never apply configured default cluster/database. Write commands (`notes add`, `notes clear`) require an explicit scope option; the narrowest option picks the scope and missing ancestors fall back to defaults.
    - Keep note listings bounded (default `--take 50`, one-line summaries, truncation footer and JSON `total`/`returned`/`truncated`).
 
-7. **Destructive offline-data actions must confirm unless forced**
+7. **Hints are stderr-only, local-only, and agent-aware in wording only**
+   - Show hints to humans too; when an agent is detected, address it ("AI agents: ...") and always tell it to ask the user before saving notes.
+   - Every hint includes a copy-pasteable command with resolved names (`NoteReferences.GetClusterLabel`, `NotesManager.BuildShowCommand`).
+   - Tests that spawn the CLI and assert on stderr must set `KUSTO_HINTS=off`, since the test host may itself be an agent.
+
+8. **Destructive offline-data actions must confirm unless forced**
    - `notes clear`, `notes purge`, `table notes --clear`, `table --purge-offline-data`, and `table --clear-offline-data` should prompt unless `--force` is supplied.
    - `notes purge` only removes database/table notes whose database or table is missing on a reachable cluster; unreachable clusters are skipped and reported, and cluster/global notes are never purged. Offline-data clear/purge never removes notes.
    - Keep destructive-operation prompts explicit and route behavior through the confirmation prompt abstraction rather than ad-hoc console reads in command handlers.
 
-8. **Chart compatibility rules are centralized**
+9. **Chart compatibility rules are centralized**
    - Always route render-kind and layout decisions through `KustoChartCompatibilityAnalyzer`; do not duplicate chart compatibility logic in command handlers or formatters.
    - Current render-kind mapping is:
      - `columnchart` => `QueryChartKind.Column`
@@ -112,13 +118,13 @@ There is no separate lint command configured in this repository.
      - `piechart` => `QueryChartKind.Pie`
    - Any other Kusto render kind should surface an explicit "not supported" reason rather than silently falling back.
 
-9. **Human vs markdown chart support differs intentionally**
+10. **Human vs markdown chart support differs intentionally**
    - Terminal (`human` + `--chart`) currently supports `columnchart`, `barchart`, `linechart`/`timechart`, and `piechart`.
    - Markdown (`markdown`/`md` + `--chart`) supports those same chart kinds.
    - `piechart` terminal output should render via Hex1b's donut/pie support and include a legend with values/percentages when feasible.
    - Mermaid cartesian output currently requires `Simple` layout and exactly one series; if the chart can't be represented faithfully, preserve the table and emit the markdown reason instead of approximating.
 
-10. **Layout support is chart-kind specific**
+11. **Layout support is chart-kind specific**
    - For line charts, supported human layouts are `default`/`unstacked`, `stacked`, and `stacked100`.
    - For column/bar charts, supported human layouts are `default`/`unstacked`, `grouped`, `stacked`, and `stacked100`.
    - Invalid or unsupported layouts must fail compatibility analysis with a clear reason before rendering.

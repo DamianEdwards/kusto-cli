@@ -54,6 +54,7 @@ internal static class ContextCommands
         OutputFormat format,
         CancellationToken cancellationToken)
     {
+        runtime.Hints.RecordContextRun();
         var config = await runtime.ConfigStore.LoadAsync(cancellationToken);
         var clusterUrl = string.IsNullOrWhiteSpace(cluster) ? null : NoteReferences.ResolveClusterReference(config, cluster);
         var options = new ContextOptions(clusterUrl, string.IsNullOrWhiteSpace(database) ? null : database.Trim(), maxChars);
