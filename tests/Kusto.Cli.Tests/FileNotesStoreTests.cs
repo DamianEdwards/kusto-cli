@@ -145,6 +145,10 @@ public sealed class FileNotesStoreTests : IDisposable
 
         var document = await NotesTestSupport.CreateStore(NotesPath).ReadAsync(config, CancellationToken.None);
         Assert.Equal(writerCount, document.GetNotes(NoteScope.Global).Count);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(File.Exists(NotesPath + ".lock"));
+        }
     }
 
     [Fact]

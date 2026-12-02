@@ -21,7 +21,7 @@ public static class CommandFactory
         };
 
         var root = new RootCommand("Query Azure Data Explorer (Kusto) from the terminal: save clusters, pick defaults, inspect databases and tables, and run KQL." + Environment.NewLine + Environment.NewLine +
-            "AI agents: start with 'kusto context'; read saved notes with 'kusto notes'; ask the user before saving new notes with 'kusto notes add'.")
+            "AI agents: start with 'kusto context'; read saved notes with 'kusto notes list' or 'kusto notes show --cluster <c> --database <d>'; ask the user before saving new notes with 'kusto notes add'.")
         {
             formatOption,
             logLevelOption,
@@ -124,21 +124,23 @@ public static class CommandFactory
                             ["Run KQL", "kusto query --format markdown --chart \"StormEvents | summarize Count=count() by State | top 5 by Count desc | render piechart\" --cluster help --database Samples"],
                             ["Run KQL", "kusto query \"StormEvents | summarize EventCount=count() by State | top 10 by EventCount desc\" --format csv --cluster help --database Samples > top-states.csv"],
                             ["Run KQL", "kusto query --file .\\queries\\top-states.kql --cluster help --database Samples"],
+                            ["Run KQL", "kusto query \"StormEvents | summarize count() by bin(StartTime, 1h)\" --cluster help.kusto.windows.net --database Samples --timeout 10m"],
                             ["Context", "kusto context"],
                             ["Context", "kusto context --cluster help --database Samples --format json"],
+                            ["Notes", "kusto notes"],
                             ["Notes", "kusto notes list --search \"StormEvents state\""],
                             ["Notes", "kusto notes show --cluster help --database Samples --table StormEvents"],
-                            ["Notes", "kusto notes add --cluster help --database Samples \"Use StormEvents for weather samples.\""],
-                            ["KQL snippets", "kusto notes add --kql --name stormStates --cluster help --database Samples \"let stormStates = StormEvents | distinct State;\""],
-                            ["KQL snippets", "kusto notes add --kql --name aspireCliEvents --cluster help --database Samples --file .\\queries\\aspire-cli-events.kql"],
+                            ["Notes", "kusto notes add --cluster help --database Samples \"Prefer StormEvents for weather questions; State is upper case.\""],
+                            ["KQL snippets", "kusto notes add --kql --name stormStates --description \"Distinct US states with storm events\" --cluster help --database Samples \"let stormStates = StormEvents | distinct State;\""],
+                            ["KQL snippets", "kusto notes add --kql --name stormSummary --cluster help --database Samples --file .\\queries\\storm-summary.kql"],
                             ["KQL snippets", "kusto query --use stormStates \"stormStates | take 5\" --cluster help --database Samples"],
                             ["KQL snippets", "kusto notes list --kql"],
                             ["Agent workflow", "1. kusto context --format json"],
-                            ["Agent workflow", "2. kusto notes show --cluster help --database Samples --table StormEvents"],
+                            ["Agent workflow", "2. kusto notes show --cluster help --database Samples (add --table StormEvents for a table's notes)"],
                             ["Agent workflow", "3. kusto table show StormEvents --cluster help --database Samples"],
                             ["Agent workflow", "4. kusto query \"StormEvents | take 5\" --cluster help --database Samples --format json"],
-                            ["Agent workflow", "5. Ask the user first, then: kusto notes add --cluster help --database Samples --table StormEvents \"State holds US state names in upper case.\""],
-                            ["Agent workflow", "6. Reusable KQL the user keeps pasting (ask first): kusto notes add --kql --name <name> --cluster help --database Samples --file <path>; then kusto query --use <name> \"...\""],
+                            ["Agent workflow", "5. Ask the user first, then save instructions for the next session (database-wide facts at --database scope): kusto notes add --cluster help --database Samples \"Prefer StormEvents for weather questions; State is upper case.\""],
+                            ["Agent workflow", "6. Reusable KQL the user keeps pasting (ask first): kusto notes add --kql --name <name> --description \"...\" --cluster help --database Samples --file <path>; then kusto query --use <name> \"...\""],
                             ["Optional aliases", "aliases | clusters | db | databases | tables | note | ls | get | schema | rm | delete | edit | use | run | exec | --db | --limit | -f"]
                         ])
                 }), cancellationToken);
@@ -1078,12 +1080,17 @@ public static class CommandFactory
             Description = "Prepend saved KQL snippets by name (comma-separated or repeated), resolved from the query's table, database, cluster, then global notes. Save one with 'kusto notes add --kql --name <name>'.",
             Arity = ArgumentArity.OneOrMore
         };
+        var timeoutOption = new Option<string?>("--timeout")
+        {
+            Description = "How long Kusto may run the query, such as 90s, 10m, or 1h (max 1h). Sets the server timeout and how long the CLI waits. Default: Kusto's 4-minute limit."
+        };
 
         queryCommand.Add(queryArgument);
         queryCommand.Add(queryFileOption);
         queryCommand.Add(clusterOption);
         queryCommand.Add(databaseOption);
         queryCommand.Add(useOption);
+        queryCommand.Add(timeoutOption);
         queryCommand.Add(showStatsOption);
         queryCommand.Add(chartOption);
         queryCommand.Add(outputChartOption);
@@ -1096,6 +1103,7 @@ public static class CommandFactory
             var clusterReference = parseResult.GetValue(clusterOption);
             var databaseName = parseResult.GetValue(databaseOption);
             var useValues = parseResult.GetValue(useOption);
+            var timeoutValue = parseResult.GetValue(timeoutOption);
             var showStats = parseResult.GetValue(showStatsOption);
             var showChart = parseResult.GetValue(chartOption);
             var chartOutputPath = parseResult.GetValue(outputChartOption);
@@ -1129,6 +1137,7 @@ public static class CommandFactory
 
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var snippetNames = KqlSnippets.ParseNames(useValues);
+                TimeSpan? timeout = timeoutValue is null ? null : KustoTimeouts.Parse(timeoutValue);
                 var resolvedCluster = runtime.ConnectionResolver.ResolveCluster(config, clusterReference);
                 var resolvedDatabase = runtime.ConnectionResolver.ResolveDatabase(config, resolvedCluster.Url, databaseName);
                 var query = await QueryTextResolver.ResolveAsync(
@@ -1137,6 +1146,7 @@ public static class CommandFactory
                     Console.IsInputRedirected,
                     Console.In,
                     ct);
+                QueryValidator.EnsureNotControlCommand(query);
                 QueryValidator.Validate(query);
                 if (snippetNames.Count > 0)
                 {
@@ -1151,6 +1161,7 @@ public static class CommandFactory
                     resolvedDatabase,
                     query,
                     showStats,
+                    timeout,
                     ct);
 
                 await NoteHints.TryAddQueryHintsAsync(runtime, config, resolvedCluster.Url, resolvedDatabase, query, ct);
@@ -1255,7 +1266,7 @@ public static class CommandFactory
     {
         return new Option<string?>("--cluster")
         {
-            Description = "Saved cluster name or cluster URL to use. If omitted, the active/default cluster is used."
+            Description = "Saved cluster name, cluster URL, or host (a short name such as 'help' or 'help.westus' expands to https://help[.westus].kusto.windows.net). If omitted, the active/default cluster is used."
         };
     }
 

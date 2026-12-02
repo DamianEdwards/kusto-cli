@@ -18,21 +18,7 @@ public sealed class KustoConnectionResolver : IKustoConnectionResolver
                 knownDefault?.Authentication);
         }
 
-        var knownCluster = ClusterUtilities.FindKnownCluster(config, clusterReference);
-        if (knownCluster is not null)
-        {
-            return new ResolvedCluster(
-                knownCluster.Name,
-                ClusterUtilities.NormalizeClusterUrl(knownCluster.Url),
-                knownCluster.Authentication);
-        }
-
-        if (Uri.TryCreate(clusterReference, UriKind.Absolute, out _))
-        {
-            return new ResolvedCluster(null, ClusterUtilities.NormalizeClusterUrl(clusterReference));
-        }
-
-        throw new UserFacingException($"Cluster '{clusterReference}' was not found.");
+        return ClusterUtilities.ResolveClusterReference(config, clusterReference);
     }
 
     public string ResolveDatabase(KustoConfig config, string clusterUrl, string? databaseOverride)

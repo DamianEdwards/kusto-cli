@@ -11,9 +11,11 @@ internal static class NotesCommands
     {
         var notesCommand = new Command(
             "notes",
-            "Read and save notes that persist across sessions: global, cluster, database, or table scoped. Notes can also be named KQL snippets that 'kusto query --use' prepends. Listings are bounded and support --format json. AI agents: read notes before querying; ask the user before saving new ones.");
+            "Read and save notes that persist across sessions: global, cluster, database, or table scoped. Notes can also be named KQL snippets that 'kusto query --use' prepends. With no subcommand, runs 'notes list'. Listings are bounded and support --format json. AI agents: read notes before querying; ask the user before saving new ones.");
         notesCommand.Aliases.Add("note");
 
+        // Bare 'kusto notes' (optionally with list filters) runs 'notes list'.
+        ConfigureListCommand(notesCommand, formatOption, logLevelOption);
         notesCommand.Add(BuildListCommand(formatOption, logLevelOption));
         notesCommand.Add(BuildShowCommand(formatOption, logLevelOption));
         notesCommand.Add(BuildAddCommand(formatOption, logLevelOption));
@@ -46,6 +48,14 @@ internal static class NotesCommands
 
     private static Command BuildListCommand(Option<string> formatOption, Option<string?> logLevelOption)
     {
+        var command = new Command("list", "List saved notes and KQL snippets as a bounded index (ref, scope, summary). Never uses your default cluster or database; with no options lists every note.");
+        command.Aliases.Add("ls");
+        ConfigureListCommand(command, formatOption, logLevelOption);
+        return command;
+    }
+
+    private static void ConfigureListCommand(Command command, Option<string> formatOption, Option<string?> logLevelOption)
+    {
         var scopeOptions = new ScopeOptions(
             "Only notes for this cluster (saved name, URL, or host) and, unless --exact-scope, its databases and tables.",
             "Only notes for this database name and, unless --exact-scope, its tables.",
@@ -74,8 +84,6 @@ internal static class NotesCommands
             Description = "Only list saved KQL snippets (used with 'kusto query --use <name>')."
         };
 
-        var command = new Command("list", "List saved notes and KQL snippets as a bounded index (ref, scope, summary). Never uses your default cluster or database; with no options lists every note.");
-        command.Aliases.Add("ls");
         scopeOptions.AddTo(command);
         command.Add(searchOption);
         command.Add(takeOption);
@@ -109,7 +117,6 @@ internal static class NotesCommands
                     ct);
             }, cancellationToken);
         });
-        return command;
     }
 
     private static Command BuildShowCommand(Option<string> formatOption, Option<string?> logLevelOption)
@@ -186,15 +193,21 @@ internal static class NotesCommands
         {
             Description = "Snippet name for --kql: a KQL identifier, unique within the scope, such as the name the snippet's 'let' defines."
         };
+        var descriptionOption = new Option<string?>("--description")
+        {
+            Description = "For --kql: one line saying what the snippet produces and when to use it. Without it, a leading // comment in the snippet is used."
+        };
         var scopeOptions = CreateWriteScopeOptions("Save");
 
         var command = new Command(
             "add",
-            "Save a note, or with --kql --name a reusable KQL snippet. Choose the scope with --global, --cluster, --database, or --table (missing cluster/database fall back to your defaults). AI agents: ask the user before saving.");
+            "Save a note, or with --kql --name a reusable KQL snippet. Choose the scope with --global, --cluster, --database, or --table (missing cluster/database fall back to your defaults). " +
+            "Write notes as instructions for the next session (for example 'Prefer X over Y because ...'), and save facts that apply to the whole database at --database scope rather than on one table. AI agents: ask the user before saving.");
         command.Add(textArgument);
         command.Add(fileOption);
         command.Add(kqlOption);
         command.Add(nameOption);
+        command.Add(descriptionOption);
         scopeOptions.AddTo(command);
         command.SetAction((parseResult, cancellationToken) =>
         {
@@ -202,6 +215,7 @@ internal static class NotesCommands
             var file = parseResult.GetValue(fileOption);
             var kql = parseResult.GetValue(kqlOption);
             var name = parseResult.GetValue(nameOption);
+            var description = parseResult.GetValue(descriptionOption);
             var scope = scopeOptions.Read(parseResult);
             return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
@@ -210,9 +224,15 @@ internal static class NotesCommands
                     throw new UserFacingException("--name is only used with --kql. Pass --kql to save a named KQL snippet.");
                 }
 
+                if (!kql && description is not null)
+                {
+                    throw new UserFacingException("--description is only used with --kql. Put the description in the note text instead.");
+                }
+
                 if (kql)
                 {
                     KqlSnippets.ValidateName(name);
+                    KqlSnippets.ValidateDescription(description);
                 }
 
                 var config = await runtime.ConfigStore.LoadAsync(ct);
@@ -223,7 +243,7 @@ internal static class NotesCommands
                     "Specify --global, --cluster, --database, or --table to choose where the note is saved.");
                 var noteText = await ResolveNoteTextAsync(text, file, Console.IsInputRedirected, Console.In, ct);
                 return kql
-                    ? await runtime.NotesManager.AddSnippetAsync(config, resolvedScope, name!, noteText, ct)
+                    ? await runtime.NotesManager.AddSnippetAsync(config, resolvedScope, name!, noteText, description, ct)
                     : await runtime.NotesManager.AddAsync(config, resolvedScope, noteText, ct);
             }, cancellationToken);
         });
@@ -233,27 +253,34 @@ internal static class NotesCommands
     private static Command BuildUpdateCommand(Option<string> formatOption, Option<string?> logLevelOption)
     {
         var refArgument = CreateRefArgument();
-        var textArgument = new Argument<string>("text")
+        var textArgument = new Argument<string?>("text")
         {
-            Description = "Replacement note text, or '-' to read it from stdin."
+            Description = "Replacement note text, or '-' to read it from stdin. Optional when --description is given.",
+            Arity = ArgumentArity.ZeroOrOne
+        };
+        var descriptionOption = new Option<string?>("--description")
+        {
+            Description = "For KQL snippets: replace the one-line description of what the snippet produces."
         };
 
-        var command = new Command("update", "Replace the text of a note identified by its ref.")
+        var command = new Command("update", "Replace the text of a note identified by its ref, or a KQL snippet's --description.")
         {
             refArgument,
-            textArgument
+            textArgument,
+            descriptionOption
         };
         command.Aliases.Add("edit");
         command.SetAction((parseResult, cancellationToken) =>
         {
             var reference = parseResult.GetRequiredValue(refArgument);
-            var text = parseResult.GetRequiredValue(textArgument);
+            var text = parseResult.GetValue(textArgument);
+            var description = parseResult.GetValue(descriptionOption);
             return RunNotesAsync(parseResult, formatOption, logLevelOption, async (runtime, ct) =>
             {
                 var config = await runtime.ConfigStore.LoadAsync(ct);
                 var parsed = NoteReferences.Parse(config, reference);
-                var noteText = await ResolveNoteTextAsync(text, Console.IsInputRedirected, Console.In, ct);
-                return await runtime.NotesManager.UpdateAsync(config, parsed, noteText, ct);
+                var noteText = text is null ? null : await ResolveNoteTextAsync(text, Console.IsInputRedirected, Console.In, ct);
+                return await runtime.NotesManager.UpdateAsync(config, parsed, noteText, description, ct);
             }, cancellationToken);
         });
         return command;

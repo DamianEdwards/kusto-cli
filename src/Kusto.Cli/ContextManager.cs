@@ -71,7 +71,7 @@ public sealed class ContextManager(
         var databases = BuildDatabases(config, notes, cacheEntries, focus);
         var snippets = notes.Where(note => note.Note.IsKqlSnippet).ToList();
         result.Guidance = BuildGuidance(config, notes, clusters, databases, focus);
-        result.NextSteps = BuildNextSteps(config, focus, snippets.Count > 0 ? snippets.OrderBy(note => focus.Rank(note.Scope)).First().Note.Name : null);
+        result.NextSteps = BuildNextSteps(config, focus, databases, snippets);
 
         var candidates = new List<Candidate>();
 
@@ -107,16 +107,18 @@ public sealed class ContextManager(
 
         foreach (var snippet in snippets.OrderBy(note => focus.Rank(note.Scope)))
         {
+            var item = NotesManager.ToListItem(config, snippet, includeText: false);
             var info = new ContextSnippetInfo
             {
                 Name = snippet.Note.Name ?? string.Empty,
-                Ref = NoteReferences.TryFormat(config, snippet.Scope, snippet.Id),
+                Ref = item.Ref,
                 Scope = snippet.Scope.Kind.ToString().ToLowerInvariant(),
-                Summary = NotesManager.BuildSummary(snippet.Note.Text)
+                Summary = item.Summary,
+                Command = item.UseCommand
             };
             candidates.Add(new Candidate(
                 CandidateKind.Note,
-                [CreateListVariant(result.Snippets, info, info.Name.Length + (info.Ref?.Length ?? 0) + info.Summary.Length, summarized: false)]));
+                [CreateListVariant(result.Snippets, info, info.Name.Length + (info.Ref?.Length ?? 0) + info.Summary.Length + (info.Command?.Length ?? 0), summarized: false)]));
         }
 
         foreach (var note in remaining.OrderBy(note => focus.Rank(note.Scope)))
@@ -124,7 +126,38 @@ public sealed class ContextManager(
             candidates.Add(CreateNoteCandidate(config, result.NotesIndex, note, allowFullText: false, fullTextExpected: false));
         }
 
-        return Fill(config, result, candidates, format);
+        var output = Fill(config, result, candidates, format);
+        return new CliOutput
+        {
+            Message = output.Message,
+            Footer = output.Footer,
+            JsonPayload = output.JsonPayload,
+            NoteScopesSeen = GetScopesShown(document, result)
+        };
+    }
+
+    /// <summary>
+    /// Scopes whose notes all appear in the global or focused sections, for hint state: <c>notes-available</c>
+    /// shouldn't point at notes context just printed.
+    /// </summary>
+    private static List<NoteScope> GetScopesShown(NotesDocument document, ContextResult result)
+    {
+        var shown = new List<NoteScope>();
+        var globalTextNotes = document.GetNotes(NoteScope.Global).Count(note => !note.IsKqlSnippet);
+        if (globalTextNotes > 0 && result.GlobalNotes.Count(item => item.Text is not null) == globalTextNotes)
+        {
+            shown.Add(NoteScope.Global);
+        }
+
+        foreach (var group in result.FocusedNotes.Where(item => item.Text is not null).GroupBy(item => NoteScope.Create(item.Scope.ClusterUrl, item.Scope.Database, item.Scope.Table)))
+        {
+            if (group.Count() == document.GetNotes(group.Key).Count(note => !note.IsKqlSnippet))
+            {
+                shown.Add(group.Key);
+            }
+        }
+
+        return shown;
     }
 
     private CliOutput Fill(KustoConfig config, ContextResult result, List<Candidate> candidates, OutputFormat format)
@@ -467,6 +500,10 @@ public sealed class ContextManager(
             {
                 var location = snippet.Ref ?? snippet.Scope;
                 buffer.AppendLine($"{bullet}{Code(snippet.Name)} ({location}): {SanitizeLine(snippet.Summary, markdown)}");
+                if (snippet.Command is not null)
+                {
+                    buffer.AppendLine($"{(markdown ? "  " : "    ")}Run: {Code(snippet.Command)}");
+                }
             }
         }
 
@@ -683,7 +720,7 @@ public sealed class ContextManager(
 
         if (notes.Count == 0)
         {
-            guidance.Add("No notes are saved yet. Notes keep durable facts (which tables to use, key columns, filters, gotchas) for future sessions: kusto notes add --global|--cluster <c>|--database <d>|--table <t> \"<text>\". AI agents: ask the user before saving notes.");
+            guidance.Add("No notes are saved yet. Notes keep durable facts (which tables to use, key columns, filters, gotchas) for future sessions: kusto notes add --global|--cluster <c>|--database <d>|--table <t> \"<text>\". Write them as instructions for the next session (for example 'Prefer X over Y because ...') and save facts about the whole database at --database scope, not on one table. AI agents: ask the user before saving notes.");
         }
 
         if (focus.IsSet &&
@@ -696,12 +733,19 @@ public sealed class ContextManager(
         return guidance;
     }
 
-    private static List<ContextNextStep> BuildNextSteps(KustoConfig config, Focus focus, string? snippetName)
+    /// <summary>
+    /// Builds next steps for the most relevant database: the focus; otherwise the database with notes or snippets
+    /// (the default database first, then the one with the most notes); otherwise the configured defaults. The snippet
+    /// example only pairs a snippet with a cluster and database where it resolves.
+    /// </summary>
+    private static List<ContextNextStep> BuildNextSteps(
+        KustoConfig config,
+        Focus focus,
+        IReadOnlyList<ContextDatabaseInfo> databases,
+        IReadOnlyList<NotesManager.ScopedNote> snippets)
     {
-        var defaultClusterUrl = string.IsNullOrWhiteSpace(config.DefaultClusterUrl) ? null : ClusterUtilities.NormalizeClusterUrl(config.DefaultClusterUrl);
-        var clusterUrl = focus.ClusterUrl ?? defaultClusterUrl;
+        var (clusterUrl, databaseName) = SelectNextStepTarget(config, focus, databases);
         var cluster = clusterUrl is null ? "<cluster>" : NotesManager.QuoteArgument(NoteReferences.GetClusterLabel(config, clusterUrl));
-        var databaseName = focus.Database ?? (clusterUrl is null ? null : GetDefaultDatabase(config, clusterUrl));
         var database = databaseName is null ? "<database>" : NotesManager.QuoteArgument(databaseName);
 
         var steps = new List<ContextNextStep>();
@@ -712,29 +756,106 @@ public sealed class ContextManager(
 
         steps.Add(new ContextNextStep
         {
-            Command = $"kusto notes show --cluster {cluster} --database {database} --table <table>",
-            Description = "Full notes for a table, including inherited ones."
+            Command = $"kusto notes show --cluster {cluster} --database {database}",
+            Description = "Full notes for the database, including inherited ones (add --table <table> for a table's notes)."
         });
         steps.Add(new ContextNextStep
         {
             Command = $"kusto table show <table> --cluster {cluster} --database {database}",
             Description = "Table schema and notes."
         });
-        if (snippetName is not null)
+
+        var snippetCommand = BuildSnippetExample(config, clusterUrl, databaseName, snippets);
+        if (snippetCommand is not null)
         {
             steps.Add(new ContextNextStep
             {
-                Command = $"kusto query --use {snippetName} \"{snippetName} | take 10\" --cluster {cluster} --database {database}",
+                Command = snippetCommand,
                 Description = "Run KQL with a saved snippet prepended."
             });
         }
 
         steps.Add(new ContextNextStep
         {
-            Command = $"kusto notes add --cluster {cluster} --database {database} \"<fact>\"",
+            Command = $"kusto notes add --cluster {cluster} --database {database} \"<instruction for the next session>\"",
             Description = "Save a durable fact (AI agents: ask the user first)."
         });
         return steps;
+    }
+
+    private static (string? ClusterUrl, string? Database) SelectNextStepTarget(
+        KustoConfig config,
+        Focus focus,
+        IReadOnlyList<ContextDatabaseInfo> databases)
+    {
+        var defaultClusterUrl = string.IsNullOrWhiteSpace(config.DefaultClusterUrl) ? null : ClusterUtilities.NormalizeClusterUrl(config.DefaultClusterUrl);
+        var noted = databases
+            .Where(database => database.Notes > 0)
+            .OrderByDescending(database => database.IsDefault && string.Equals(database.ClusterUrl, defaultClusterUrl, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(database => database.Notes)
+            .ToList();
+
+        if (focus.IsSet)
+        {
+            var focused = noted.FirstOrDefault(database => focus.Contains(NoteScope.ForDatabase(database.ClusterUrl, database.Database)));
+            if (focus.ClusterUrl is not null)
+            {
+                return (focus.ClusterUrl, focus.Database ?? GetDefaultDatabase(config, focus.ClusterUrl) ?? focused?.Database);
+            }
+
+            return focused is not null
+                ? (focused.ClusterUrl, focused.Database)
+                : (defaultClusterUrl, focus.Database);
+        }
+
+        if (noted.Count > 0)
+        {
+            return (noted[0].ClusterUrl, noted[0].Database);
+        }
+
+        return (defaultClusterUrl, defaultClusterUrl is null ? null : GetDefaultDatabase(config, defaultClusterUrl));
+    }
+
+    private static string? BuildSnippetExample(
+        KustoConfig config,
+        string? clusterUrl,
+        string? database,
+        IReadOnlyList<NotesManager.ScopedNote> snippets)
+    {
+        int Rank(NoteScope scope)
+        {
+            if (scope.Kind == NoteScopeKind.Global)
+            {
+                return 2;
+            }
+
+            if (clusterUrl is null || !string.Equals(scope.ClusterUrl, clusterUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                return 3;
+            }
+
+            if (scope.Kind == NoteScopeKind.Cluster)
+            {
+                return 1;
+            }
+
+            return database is not null && string.Equals(scope.Database, database, StringComparison.OrdinalIgnoreCase) ? 0 : 3;
+        }
+
+        var snippet = snippets
+            .Where(item => !string.IsNullOrWhiteSpace(item.Note.Name))
+            .OrderBy(item => Rank(item.Scope))
+            .FirstOrDefault();
+        if (snippet is null)
+        {
+            return null;
+        }
+
+        // A snippet resolves in its own scope and below, so pair it with the target only when the target is inside it.
+        var name = snippet.Note.Name!;
+        return Rank(snippet.Scope) <= 2 && clusterUrl is not null && database is not null
+            ? KqlSnippets.BuildUseCommand(config, NoteScope.ForDatabase(clusterUrl, database), name)
+            : KqlSnippets.BuildUseCommand(config, snippet.Scope, name);
     }
 
     /// <param name="fullTextExpected">Whether the section normally shows full text, so a summary counts as shortened.</param>

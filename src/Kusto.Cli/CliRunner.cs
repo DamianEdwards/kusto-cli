@@ -67,6 +67,7 @@ public static class CliRunner
         {
             updateChecker?.TryStart();
             var output = await commandAction(runtime, cancellationToken);
+            runtime.Hints.RecordNotesSeen(output.NoteScopesSeen);
             var renderedOutput = runtime.OutputFormatter.Format(output, format);
             if (!string.IsNullOrWhiteSpace(renderedOutput))
             {
@@ -202,7 +203,9 @@ public static class CliRunner
             tokenCacheName,
             loggerFactory.CreateLogger<WamClusterAuthenticator>());
 
-        var httpClient = new HttpClient();
+        // Request timeouts are applied per request by KustoHttpService (Kusto's 4-minute default plus a margin,
+        // or 'query --timeout'), so the client-wide 100-second default must not cut queries short.
+        var httpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         var kustoService = new KustoHttpService(httpClient, tokenProvider, loggerFactory.CreateLogger<KustoHttpService>());
         var settingsResolver = new SchemaCacheSettingsResolver();
         var offlineTableDataStore = new OfflineTableDataStore(settingsResolver, loggerFactory.CreateLogger<OfflineTableDataStore>());

@@ -127,41 +127,11 @@ public static class NoteReferences
     }
 
     /// <summary>
-    /// Resolves a configured cluster name, cluster URL, or cluster host to a normalized URL
-    /// without consulting the default cluster.
+    /// Resolves a configured cluster name, cluster URL, cluster host, or short cluster name to a normalized URL
+    /// without consulting the default cluster (see <see cref="ClusterUtilities.ResolveClusterReference"/>).
     /// </summary>
     public static string ResolveClusterReference(KustoConfig config, string clusterReference)
-    {
-        var trimmed = clusterReference.Trim();
-        var known = ClusterUtilities.FindKnownCluster(config, trimmed);
-        if (known is not null)
-        {
-            return ClusterUtilities.NormalizeClusterUrl(known.Url);
-        }
-
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
-            (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
-        {
-            return ClusterUtilities.NormalizeClusterUrl(trimmed);
-        }
-
-        var byHost = config.Clusters.FirstOrDefault(cluster =>
-            Uri.TryCreate(cluster.Url, UriKind.Absolute, out var clusterUri) &&
-            string.Equals(clusterUri.Host, trimmed, StringComparison.OrdinalIgnoreCase));
-        if (byHost is not null)
-        {
-            return ClusterUtilities.NormalizeClusterUrl(byHost.Url);
-        }
-
-        if (trimmed.Contains('.', StringComparison.Ordinal) &&
-            !trimmed.Contains('/', StringComparison.Ordinal) &&
-            Uri.CheckHostName(trimmed) != UriHostNameType.Unknown)
-        {
-            return ClusterUtilities.NormalizeClusterUrl($"https://{trimmed}");
-        }
-
-        throw new UserFacingException($"Cluster '{trimmed}' is not a saved cluster name, cluster URL, or host. Run 'kusto cluster list' to see saved clusters.");
-    }
+        => ClusterUtilities.ResolveClusterReference(config, clusterReference).Url;
 
     private static bool IsUsableRefSegment(string value)
         => !string.IsNullOrWhiteSpace(value) &&

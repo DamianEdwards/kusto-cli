@@ -488,8 +488,13 @@ public sealed class FileNotesStore : INotesStore
         {
             try
             {
-                // Keep the lock file in place: unlinking it can let Unix writers lock different inodes.
-                return new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                // On Windows the lock is enforced by the OS sharing mode and the file is deleted when the last
+                // handle closes (even if the process dies), so no lock file is left behind. On Unix the lock is an
+                // advisory flock on the file's inode: unlinking it would let writers lock different inodes, so the
+                // file stays in place there.
+                return OperatingSystem.IsWindows()
+                    ? new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose)
+                    : new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (IOException ex)
             {
@@ -500,7 +505,12 @@ public sealed class FileNotesStore : INotesStore
             }
             catch (UnauthorizedAccessException ex)
             {
-                throw new UserFacingException($"Could not lock the notes file '{NotesPath}'. Check that its directory is writable.", ex);
+                // On Windows a lock file that is still being deleted (another handle briefly open) reports access
+                // denied; retry until the timeout before treating it as a permissions problem.
+                if (!OperatingSystem.IsWindows() || stopwatch.Elapsed >= _lockTimeout)
+                {
+                    throw new UserFacingException($"Could not lock the notes file '{NotesPath}'. Check that its directory is writable.", ex);
+                }
             }
 
             await Task.Delay(delay, cancellationToken);

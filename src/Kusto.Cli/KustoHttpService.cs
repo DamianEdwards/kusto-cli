@@ -25,18 +25,40 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         return ExecuteManagementCommandCoreAsync(cluster, database, command, queryParameters, cancellationToken);
     }
 
-    public async Task<QueryExecutionResult> ExecuteQueryAsync(
+    public Task<QueryExecutionResult> ExecuteQueryAsync(
         ResolvedCluster cluster,
         string database,
         string query,
         bool includeStatistics,
         CancellationToken cancellationToken)
+        => ExecuteQueryAsync(cluster, database, query, includeStatistics, null, cancellationToken);
+
+    public async Task<QueryExecutionResult> ExecuteQueryAsync(
+        ResolvedCluster cluster,
+        string database,
+        string query,
+        bool includeStatistics,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
     {
+        var payload = new KustoRequestPayload { Db = database, Csl = query };
+        if (timeout is { } serverTimeout)
+        {
+            payload.Properties = new KustoRequestProperties
+            {
+                Options = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["servertimeout"] = KustoTimeouts.FormatServerTimeout(serverTimeout)
+                }
+            };
+        }
+
         var tables = await ExecuteAsync(
             cluster,
             "/v2/rest/query",
-            new KustoRequestPayload { Db = database, Csl = query },
+            payload,
             database,
+            KustoTimeouts.GetClientTimeout(timeout),
             cancellationToken);
         var primaryResult = SelectPrimaryResult(tables);
 
@@ -69,7 +91,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             };
         }
 
-        var tables = await ExecuteAsync(cluster, "/v1/rest/mgmt", payload, database, cancellationToken);
+        var tables = await ExecuteAsync(cluster, "/v1/rest/mgmt", payload, database, KustoTimeouts.DefaultClientTimeout, cancellationToken);
         var primaryResult = SelectPrimaryResult(tables);
         return new TabularData(primaryResult.Columns, primaryResult.Rows);
     }
@@ -79,6 +101,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         string endpointPath,
         KustoRequestPayload payload,
         string? database,
+        TimeSpan clientTimeout,
         CancellationToken cancellationToken)
     {
         var clusterUrl = cluster.Url;
@@ -92,22 +115,34 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        // The client-side timeout is per request (HttpClient.Timeout may be shorter; whichever fires first wins).
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(clientTimeout);
+        try
         {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            _logger.LogError("Kusto request to {Uri} failed with status code {StatusCode}. Body: {Body}", requestUri, (int)response.StatusCode, body);
-            throw new UserFacingException(CreateUserFacingError(response.StatusCode, body, cluster, database));
-        }
+            using var response = await _httpClient.SendAsync(request, timeoutSource.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+                _logger.LogError("Kusto request to {Uri} failed with status code {StatusCode}. Body: {Body}", requestUri, (int)response.StatusCode, body);
+                throw new UserFacingException(CreateUserFacingError(response.StatusCode, body, cluster, database));
+            }
 
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        var tables = ParseTables(responseBody);
-        if (tables.Count == 0)
+            var responseBody = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            var tables = ParseTables(responseBody);
+            if (tables.Count == 0)
+            {
+                throw new UserFacingException("Kusto response did not contain any result tables.");
+            }
+
+            return tables;
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new UserFacingException("Kusto response did not contain any result tables.");
+            // Our per-request timeout or HttpClient.Timeout fired, not the caller.
+            var waited = timeoutSource.IsCancellationRequested ? clientTimeout : (TimeSpan?)null;
+            throw new UserFacingException(KustoTimeouts.CreateTimeoutMessage(waited), ex);
         }
-
-        return tables;
     }
 
     private static ParsedKustoTable SelectPrimaryResult(List<ParsedKustoTable> tables)
@@ -183,7 +218,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         if (TryGetPropertyIgnoreCase(element, "error", out var error) &&
             error.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
         {
-            throw new UserFacingException(ExecutionFailureMessage);
+            throw CreateExecutionFailure(error);
         }
 
         if (!string.Equals(GetStringProperty(element, "FrameType"), "DataSetCompletion", StringComparison.OrdinalIgnoreCase))
@@ -198,9 +233,14 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             (TryGetPropertyIgnoreCase(element, "OneApiErrors", out var errors) &&
                 errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0))
         {
-            throw new UserFacingException(ExecutionFailureMessage);
+            throw CreateExecutionFailure(element);
         }
     }
+
+    private static UserFacingException CreateExecutionFailure(JsonElement details)
+        => LooksLikeTimeout(details.GetRawText())
+            ? new UserFacingException($"{ExecutionFailureMessage} The query timed out. {KustoTimeouts.Guidance}")
+            : new UserFacingException(ExecutionFailureMessage);
 
     private static bool HasFailedQueryStatus(ParsedKustoTable table)
     {
@@ -336,6 +376,13 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     {
         var detail = ExtractActionableDetail(responseBody);
         var targetContext = CreateTargetContext(cluster.Url, database);
+        var isTimeoutStatus = statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout;
+        if (isTimeoutStatus || (statusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && LooksLikeTimeout(detail)))
+        {
+            return string.IsNullOrWhiteSpace(detail)
+                ? KustoTimeouts.CreateTimeoutMessage(null)
+                : $"Kusto stopped the request: {detail} {KustoTimeouts.Guidance}";
+        }
 
         return statusCode switch
         {
@@ -348,6 +395,11 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
                 : $"Kusto request failed: {detail}"
         };
     }
+
+    // Only the phrase Kusto uses for timeouts ("Request timed out", "Query execution has timed out"); a bare
+    // "timeout" also matches identifiers such as a ConnectTimeout column in unrelated errors.
+    private static bool LooksLikeTimeout(string? text)
+        => text is not null && text.Contains("timed out", StringComparison.OrdinalIgnoreCase);
 
     private static string CreateAccessDeniedError(ResolvedCluster cluster)
     {
