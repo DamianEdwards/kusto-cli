@@ -139,6 +139,16 @@ Clusters that use the default `DefaultAzureCredential` flow have no `authenticat
 
 WAM sign-in records are stored separately from `config.json`, under an `auth` subdirectory of the config directory, using SHA-256 filenames.
 
+### Hints
+
+After a successful command, `kusto` may print up to two short tips to stderr, prefixed with `kusto hint: `. Hints never change stdout, so piped or redirected output is unaffected. When the CLI detects that it is being run by an AI coding agent (using the same environment variables as the .NET SDK and Aspire CLI), hint wording is addressed to the agent. Each hint is throttled; throttle state is kept best-effort in `hint-state.json` in the Kusto profile directory.
+
+Hints are on by default. Turn them off with `"hints": "off"` in `config.json`, or with the `KUSTO_HINTS` environment variable (`on` or `off`), which takes precedence over `config.json`:
+
+```powershell
+$env:KUSTO_HINTS = "off"
+```
+
 ## Chart rendering
 
 `query --chart` is output-format aware:

@@ -34,6 +34,9 @@ internal static class AppPaths
     public static string GetUpdateCheckPath()
         => Path.Combine(GetAppHomeDirectory(), "update-check");
 
+    public static string GetHintStatePath()
+        => Path.Combine(GetAppHomeDirectory(), "hint-state.json");
+
     private static string ExpandUserProfile(string path)
     {
         if (!path.StartsWith('~'))

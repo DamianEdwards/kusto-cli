@@ -26,10 +26,19 @@ public static class CliRunner
         CancellationToken cancellationToken)
         => RunAsync(formatToken, logLevelToken, commandAction, cancellationToken, DefaultSupportedFormats);
 
-    public static async Task<int> RunAsync(
+    public static Task<int> RunAsync(
         string formatToken,
         string? logLevelToken,
         Func<CliRuntime, CancellationToken, Task<CliOutput>> commandAction,
+        CancellationToken cancellationToken,
+        params OutputFormat[] supportedFormats)
+        => RunAsync(formatToken, logLevelToken, commandAction, static logLevel => CreateRuntime(logLevel), cancellationToken, supportedFormats);
+
+    internal static async Task<int> RunAsync(
+        string formatToken,
+        string? logLevelToken,
+        Func<CliRuntime, CancellationToken, Task<CliOutput>> commandAction,
+        Func<LogLevel?, CliRuntime> runtimeFactory,
         CancellationToken cancellationToken,
         params OutputFormat[] supportedFormats)
     {
@@ -51,7 +60,7 @@ public static class CliRunner
             return 1;
         }
 
-        var runtime = CreateRuntime(logLevel);
+        var runtime = runtimeFactory(logLevel);
         var updateChecker = BackgroundUpdateChecker.Create(runtime.Logger);
 
         try
@@ -64,6 +73,7 @@ public static class CliRunner
                 Console.Out.WriteLine(renderedOutput);
             }
 
+            await EmitHintsAsync(runtime, cancellationToken);
             return 0;
         }
         catch (Exception ex)
@@ -81,6 +91,29 @@ public static class CliRunner
                 Console.Error.WriteLine(ConsoleStyle.ColorizeWarning(
                     notice, ConsoleRendering.ShouldUseAnsiForStandardError()));
             }
+        }
+    }
+
+    private static async Task EmitHintsAsync(CliRuntime runtime, CancellationToken cancellationToken)
+    {
+        if (runtime.HintEmitter is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await runtime.HintEmitter.EmitAsync(
+                runtime.Hints,
+                runtime.ConfigStore,
+                Console.Error,
+                ConsoleRendering.ShouldUseAnsiForStandardError(),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Hints are advisory; never fail a successful command because of them.
+            runtime.Logger.LogDebug(ex, "Could not emit hints.");
         }
     }
 
@@ -115,6 +148,15 @@ public static class CliRunner
     }
 
     public static CliRuntime CreateRuntime(LogLevel? requestedLogLevel, string? configPath = null, TextWriter? stderrWriter = null, string? logFilePath = null)
+        => CreateRuntime(requestedLogLevel, configPath, stderrWriter, logFilePath, hints: null, hintEmitterFactory: null);
+
+    internal static CliRuntime CreateRuntime(
+        LogLevel? requestedLogLevel,
+        string? configPath,
+        TextWriter? stderrWriter,
+        string? logFilePath,
+        HintCollector? hints,
+        Func<ILogger, HintEmitter>? hintEmitterFactory)
     {
         var loggerFactory = LoggingFactoryBuilder.Create(requestedLogLevel, logFilePath, stderrWriter);
         var logger = loggerFactory.CreateLogger("kusto");
@@ -187,7 +229,11 @@ public static class CliRunner
             tableOfflineDataManager,
             confirmationPrompt,
             formatter,
-            metadataHttpClient);
+            metadataHttpClient)
+        {
+            Hints = hints ?? new HintCollector(AgentEnvironment.Detect()),
+            HintEmitter = hintEmitterFactory?.Invoke(logger) ?? HintEmitter.CreateDefault(logger)
+        };
     }
 
     private static void EnsureSupportedOutputFormat(string formatToken, OutputFormat format, IReadOnlyCollection<OutputFormat> supportedFormats)

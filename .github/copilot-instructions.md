@@ -47,6 +47,8 @@ There is no separate lint command configured in this repository.
 - Query result tables are flagged with `CliOutput.IsQueryResultTable` for query-specific table styling/alignment.
 - `src/Kusto.Cli/Logging.cs` configures always-on file logging (`%TEMP%\kusto\kusto.log`) and optional stderr logging when `--log-level` is explicitly set.
 - `src/Kusto.Cli/KustoConsoleFormatter.cs` and `src/Kusto.Cli/ConsoleStyling.cs` apply console styling (light-gray logs, red errors, ANSI-aware behavior).
+- `src/Kusto.Cli/Hints.cs`: command handlers add `CliHint`s to `CliRuntime.Hints` (`HintCollector`); on success only, `CliRunner.RunAsync` emits at most 2 to stderr (prefix `kusto hint: `) after stdout and before the update notice. Hints are on by default (`KUSTO_HINTS` env wins over `"hints"` in config.json), throttled per (hint id, scope) via best-effort `<app home>/hint-state.json`, and must be computed from local state only. Never write hints to stdout.
+- `src/Kusto.Cli/AgentEnvironment.cs` detects AI coding agents from environment variables (kept in sync with the Aspire CLI / .NET SDK lists). Detection only changes hint wording; it must not change stdout or command behavior.
 
 ### 6) Chart rendering pipeline
 - `src/Kusto.Cli/KustoVisualizationExtractor.cs` parses Kusto `render` annotations from query responses into `QueryVisualization`.

@@ -41,6 +41,7 @@ namespace Kusto.Cli;
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(TabularData))]
 [JsonSerializable(typeof(UpdateState))]
+[JsonSerializable(typeof(HintState))]
 [JsonSerializable(typeof(PayloadManifest))]
 internal sealed partial class KustoJsonSerializerContext : JsonSerializerContext
 {
