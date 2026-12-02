@@ -322,13 +322,10 @@ public sealed class TableOfflineDataManager(
             }
         }
 
-        // Touch the notes store before rewriting cache entries so any legacy notes are migrated first.
+        // Legacy notes must be safely in the notes store before cache entries are rewritten.
+        _ = await _notesStore.EnsureMigratedAsync(config, cancellationToken);
         var addedNotes = 0;
-        if (importedNotes.Count == 0)
-        {
-            _ = await _notesStore.ReadAsync(config, cancellationToken);
-        }
-        else
+        if (importedNotes.Count > 0)
         {
             addedNotes = await _notesStore.UpdateAsync(
                 config,
@@ -338,7 +335,7 @@ public sealed class TableOfflineDataManager(
 
         foreach (var entry in entriesByKey.Values)
         {
-            await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken);
+            await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken, legacyNotesMigrated: true);
         }
 
         return new CliOutput
@@ -351,8 +348,8 @@ public sealed class TableOfflineDataManager(
         KustoConfig config,
         CancellationToken cancellationToken)
     {
-        // Ensure legacy notes are migrated before cache entries are rewritten or deleted.
-        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+        // Legacy notes must be safely in the notes store before cache entries are rewritten or deleted.
+        var notesDocument = await _notesStore.EnsureMigratedAsync(config, cancellationToken);
         var entries = await _offlineTableDataStore.ReadAllEntriesAsync(config, cancellationToken);
         if (entries.Count == 0)
         {
@@ -427,8 +424,8 @@ public sealed class TableOfflineDataManager(
         string? tableName,
         CancellationToken cancellationToken)
     {
-        // Ensure legacy notes are migrated before cache entries are rewritten or deleted.
-        var notesDocument = await _notesStore.ReadAsync(config, cancellationToken);
+        // Legacy notes must be safely in the notes store before cache entries are rewritten or deleted.
+        var notesDocument = await _notesStore.EnsureMigratedAsync(config, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(tableName))
         {
@@ -523,7 +520,7 @@ public sealed class TableOfflineDataManager(
             return;
         }
 
-        await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken);
+        await _offlineTableDataStore.WriteEntryAsync(config, entry, cancellationToken, legacyNotesMigrated: true);
     }
 
     private static TabularData BuildNotesTable(IEnumerable<(int Id, string Note)> notes)

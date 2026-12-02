@@ -87,6 +87,13 @@ public interface INotesStore
     Task<NotesDocument> ReadAsync(KustoConfig config, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Guarantees legacy table notes in the schema cache have been moved into the notes store, and returns the
+    /// notes. Throws a <see cref="UserFacingException"/> if they exist and can't be moved. Call this before deleting
+    /// or rewriting schema-cache entries; <see cref="ReadAsync"/> is for display and may return a read-only view.
+    /// </summary>
+    Task<NotesDocument> EnsureMigratedAsync(KustoConfig config, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Runs <paramref name="update"/> against the latest document under an exclusive write lock and
     /// saves the result atomically. Exceptions thrown by <paramref name="update"/> abort the save.
     /// </summary>

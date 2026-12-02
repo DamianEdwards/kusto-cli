@@ -210,6 +210,56 @@ public sealed class TableOfflineDataManagerTests : IDisposable
         Assert.Contains("doesn't use https", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("clear-all")]
+    [InlineData("clear-table")]
+    [InlineData("purge")]
+    [InlineData("import")]
+    public async Task OfflineDataChanges_WhenLegacyNotesCannotBeMigrated_FailAndKeepNotes(string operation)
+    {
+        var (manager, _, config) = CreateEnvironment("ro", _ => new TabularData(["TableName"], [["OtherTable"]]));
+        var entry = CreateSchemaEntry(Database, "StormEvents", "OtherTable");
+        entry.TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Legacy note"] };
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(CacheDirectory("ro"), entry);
+        // A file where the notes folder should be makes the notes location unwritable.
+        await File.WriteAllTextAsync(Path.Combine(_root, "ro", "home"), "not a directory");
+        var importFile = Path.Combine(_root, "import.json");
+        await File.WriteAllTextAsync(importFile, $$"""
+            { "formatVersion": 2, "entries": [{ "clusterUrl": "{{ClusterUrl}}", "databaseName": "{{Database}}", "schemaJson": {{JsonSerializer.Serialize(NotesTestSupport.CreateSchemaJson(Database, "OtherTable"))}} }] }
+            """);
+
+        Task<CliOutput> action = operation switch
+        {
+            "clear-all" => manager.ClearOfflineDataAsync(config, null, null, null, CancellationToken.None),
+            "clear-table" => manager.ClearOfflineDataAsync(config, ClusterUrl, Database, "StormEvents", CancellationToken.None),
+            "purge" => manager.PurgeOfflineDataAsync(config, CancellationToken.None),
+            _ => manager.ImportOfflineDataAsync(config, importFile, CancellationToken.None)
+        };
+        await Assert.ThrowsAsync<UserFacingException>(() => action);
+
+        var cached = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
+        Assert.NotNull(cached);
+        Assert.Equal(["Legacy note"], cached.TableNotes!["StormEvents"]);
+    }
+
+    [Fact]
+    public async Task WriteEntryAsync_WithoutMigrationAssertion_KeepsLegacyNotesOnDisk()
+    {
+        var (_, _, config) = CreateEnvironment("keep");
+        var entry = CreateSchemaEntry(Database, "StormEvents");
+        entry.TableNotes = new Dictionary<string, List<string>> { ["StormEvents"] = ["Legacy note"] };
+        await NotesTestSupport.WriteLegacyCacheEntryAsync(CacheDirectory("keep"), entry);
+
+        await CreateStore().WriteEntryAsync(config, CreateSchemaEntry(Database, "StormEvents", "New"), CancellationToken.None);
+        var kept = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
+        await CreateStore().WriteEntryAsync(config, CreateSchemaEntry(Database, "StormEvents"), CancellationToken.None, legacyNotesMigrated: true);
+        var dropped = await CreateStore().TryReadEntryAsync(config, ClusterUrl, Database, CancellationToken.None);
+
+        Assert.Equal(["Legacy note"], kept!.TableNotes!["StormEvents"]);
+        Assert.Contains("New", DatabaseSchemaJson.GetTableNames(kept.SchemaJson, Database));
+        Assert.Empty(dropped!.TableNotes!);
+    }
+
     [Fact]
     public async Task ClearTableNotesAsync_WithoutTable_ClearsOnlyTableScopes()
     {

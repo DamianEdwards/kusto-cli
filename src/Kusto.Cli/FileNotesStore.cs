@@ -118,6 +118,35 @@ public sealed class FileNotesStore : INotesStore
         return count;
     }
 
+    public async Task<NotesDocument> EnsureMigratedAsync(KustoConfig config, CancellationToken cancellationToken)
+    {
+        var loaded = await LoadAsync(cancellationToken);
+        if (loaded.Status == LoadStatus.Loaded && HasMigrationMarker(loaded.Document!))
+        {
+            return loaded.Document!;
+        }
+
+        if (!await _legacyStore.HasLegacyTableNotesAsync(config, cancellationToken))
+        {
+            if (loaded.Status == LoadStatus.Corrupt)
+            {
+                ReportUnreadableFileOnRead();
+            }
+
+            return loaded.Document ?? new NotesDocument();
+        }
+
+        // Lock and write failures propagate: the caller must not touch the schema cache until notes are safe.
+        var (document, _) = await UpdateCoreAsync<bool>(config, update: null, cancellationToken);
+        if (!HasMigrationMarker(document))
+        {
+            throw new UserFacingException(
+                $"Table notes saved by an earlier kusto version couldn't be moved into '{NotesPath}', so the offline data that holds them was left unchanged. Check that the notes file and its folder are readable and writable, then try again.");
+        }
+
+        return document;
+    }
+
     public async Task<T> UpdateAsync<T>(
         KustoConfig config,
         Func<NotesDocument, T> update,
@@ -409,7 +438,7 @@ public sealed class FileNotesStore : INotesStore
                 }
                 else
                 {
-                    await _legacyStore.WriteEntryAsync(config, entry, cancellationToken);
+                    await _legacyStore.WriteEntryAsync(config, entry, cancellationToken, legacyNotesMigrated: true);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

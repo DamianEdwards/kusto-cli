@@ -95,10 +95,16 @@ public sealed class OfflineTableDataStore(
         }
     }
 
+    /// <summary>
+    /// Writes a cache entry. Legacy table notes are dropped only when <paramref name="legacyNotesMigrated"/> says the
+    /// caller confirmed they're in the notes store (<see cref="INotesStore.EnsureMigratedAsync"/>); otherwise notes
+    /// on the entry, or already on disk for it, are kept so a rewrite can never lose them.
+    /// </summary>
     public async Task WriteEntryAsync(
         KustoConfig config,
         DatabaseSchemaCacheEntry cacheEntry,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool legacyNotesMigrated = false)
     {
         var normalizedClusterUrl = ClusterUtilities.NormalizeClusterUrl(cacheEntry.ClusterUrl);
         var cacheDirectory = _settingsResolver.ResolveCacheDirectory(config);
@@ -112,8 +118,20 @@ public sealed class OfflineTableDataStore(
         cacheEntry.CacheFormatVersion = CacheFormatVersion;
         cacheEntry.ClusterUrl = normalizedClusterUrl;
         cacheEntry.DatabaseName = cacheEntry.DatabaseName.Trim();
-        // Notes live in INotesStore; drop any legacy notes whenever an entry is rewritten.
-        cacheEntry.TableNotes = null;
+        if (legacyNotesMigrated)
+        {
+            cacheEntry.TableNotes = null;
+        }
+        else
+        {
+            var notes = OfflineTableDataStore.NormalizeLegacyNotes(cacheEntry.TableNotes);
+            if (notes.Count == 0 && await TryReadEntryFromPathAsync(cachePath, cancellationToken) is { TableNotes.Count: > 0 } existing)
+            {
+                notes = existing.TableNotes;
+            }
+
+            cacheEntry.TableNotes = notes.Count == 0 ? null : notes;
+        }
 
         var temporaryPath = Path.Combine(directory, $"{Path.GetFileName(cachePath)}.{Guid.NewGuid():N}.tmp");
 
