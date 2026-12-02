@@ -38,3 +38,15 @@ internal static class KustoWebExplorerUrlBuilder
         return output.ToArray();
     }
 }
+
+/// <summary>
+/// Whether <c>kusto query</c> includes the Data Explorer link: on unless <c>--no-explorer-url</c> is passed or the
+/// <c>KUSTO_EXPLORER_URL</c> environment variable is <c>off</c>.
+/// </summary>
+internal static class ExplorerUrlSettings
+{
+    public const string EnvironmentVariable = "KUSTO_EXPLORER_URL";
+
+    public static bool IsEnabled(bool noExplorerUrlOption, string? environmentValue)
+        => !noExplorerUrlOption && (HintSettings.TryParse(environmentValue) ?? true);
+}

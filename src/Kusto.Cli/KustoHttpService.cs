@@ -8,9 +8,6 @@ namespace Kusto.Cli;
 
 public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider tokenProvider, ILogger<KustoHttpService> logger) : IKustoService
 {
-    private const string ExecutionFailureMessage =
-        "Kusto reported an execution failure or cancellation. The returned results must not be used.";
-
     private readonly HttpClient _httpClient = httpClient;
     private readonly ITokenProvider _tokenProvider = tokenProvider;
     private readonly ILogger<KustoHttpService> _logger = logger;
@@ -200,9 +197,12 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
                 }
             }
 
-            if (tables.Any(HasFailedQueryStatus))
+            foreach (var table in tables)
             {
-                throw new UserFacingException(ExecutionFailureMessage);
+                if (TryGetFailedQueryStatus(table, out var statusError))
+                {
+                    throw KustoExecutionErrors.CreateException(statusError);
+                }
             }
 
             return tables;
@@ -238,12 +238,11 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     }
 
     private static UserFacingException CreateExecutionFailure(JsonElement details)
-        => LooksLikeTimeout(details.GetRawText())
-            ? new UserFacingException($"{ExecutionFailureMessage} The query timed out. {KustoTimeouts.Guidance}")
-            : new UserFacingException(ExecutionFailureMessage);
+        => KustoExecutionErrors.CreateException(KustoExecutionErrors.Find(details));
 
-    private static bool HasFailedQueryStatus(ParsedKustoTable table)
+    private static bool TryGetFailedQueryStatus(ParsedKustoTable table, out KustoInlineError? error)
     {
+        error = null;
         var isStatusTable = string.Equals(table.TableKind, "QueryCompletionInformation", StringComparison.OrdinalIgnoreCase) ||
             (string.IsNullOrEmpty(table.TableKind) && string.Equals(table.TableName, "QueryStatus", StringComparison.OrdinalIgnoreCase));
         if (!isStatusTable)
@@ -251,22 +250,44 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             return false;
         }
 
-        for (var column = 0; column < table.Columns.Count; column++)
+        var severityColumn = FindColumn(table, "Severity");
+        var severityNameColumn = FindColumn(table, "SeverityName");
+        var descriptionColumn = FindColumn(table, "StatusDescription");
+        var codeColumn = FindColumn(table, "StatusCode");
+        foreach (var row in table.Rows)
         {
-            if (string.Equals(table.Columns[column], "Severity", StringComparison.OrdinalIgnoreCase) &&
-                table.Rows.Any(row => int.TryParse(row[column], out var severity) && severity <= 2))
+            var failed =
+                (severityColumn >= 0 && int.TryParse(row[severityColumn], out var severity) && severity <= 2) ||
+                (severityNameColumn >= 0 && string.Equals(row[severityNameColumn], "Error", StringComparison.OrdinalIgnoreCase));
+            if (!failed)
             {
-                return true;
+                continue;
             }
 
-            if (string.Equals(table.Columns[column], "SeverityName", StringComparison.OrdinalIgnoreCase) &&
-                table.Rows.Any(row => string.Equals(row[column], "Error", StringComparison.OrdinalIgnoreCase)))
+            var description = descriptionColumn >= 0 ? row[descriptionColumn] : null;
+            var code = codeColumn >= 0 ? row[codeColumn] : null;
+            if (!string.IsNullOrWhiteSpace(description) || !string.IsNullOrWhiteSpace(code))
             {
-                return true;
+                error = new KustoInlineError(string.IsNullOrWhiteSpace(code) ? null : code, description, null, null);
             }
+
+            return true;
         }
 
         return false;
+    }
+
+    private static int FindColumn(ParsedKustoTable table, string name)
+    {
+        for (var column = 0; column < table.Columns.Count; column++)
+        {
+            if (string.Equals(table.Columns[column], name, StringComparison.OrdinalIgnoreCase))
+            {
+                return column;
+            }
+        }
+
+        return -1;
     }
 
     private static ParsedKustoTable ParseTable(JsonElement tableElement)
@@ -299,7 +320,8 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             {
                 if (row.ValueKind == JsonValueKind.Object)
                 {
-                    throw new UserFacingException(ExecutionFailureMessage);
+                    // Kusto reports a failure mid-table as an object row, such as { "OneApiErrors": [...] }.
+                    throw CreateExecutionFailure(row);
                 }
 
                 if (row.ValueKind != JsonValueKind.Array)

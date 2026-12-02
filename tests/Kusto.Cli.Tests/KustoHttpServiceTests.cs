@@ -156,7 +156,7 @@ public sealed class KustoHttpServiceTests
         var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(responseJson));
 
         Assert.Contains("results", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("private-diagnostic", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("private-diagnostic", exception.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -182,8 +182,140 @@ public sealed class KustoHttpServiceTests
         var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(responseJson));
 
         Assert.Contains("results", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("private-diagnostic", exception.Message, StringComparison.Ordinal);
     }
+
+    // Recorded from the public help cluster (context IDs replaced): a 600k-row result and a 2s servertimeout. Kusto
+    // sends these as OneApiErrors on DataSetCompletion and, for the timeout, also as an object row in the DataTable.
+    private const string ResultSetTooLargeError =
+        """{ "error": { "code": "LimitsExceeded", "message": "Request is invalid and cannot be executed.", "@type": "Kusto.Data.Exceptions.KustoServicePartialQueryFailureLimitsExceededException", "@message": "Query execution has exceeded the allowed limits (80DA0003): The results of this query exceed the set limit of 500000 records, so not all records were returned (E_QUERY_RESULT_SET_TOO_LARGE, 0x80DA0003). See https://aka.ms/kustoquerylimits for more information and possible solutions..", "@failureCode": 400, "@context": { "serviceAlias": "HELP", "clientRequestId": "test" }, "@permanent": false } }""";
+
+    private const string ServerTimeoutError =
+        """{ "error": { "code": "RequestExecutionTimeout", "message": "Request is invalid and cannot be executed.", "@type": "Kusto.Data.Exceptions.KustoServiceTimeoutException", "@message": "Query timed out", "@failureCode": 400, "@context": { "serviceAlias": "HELP", "clientRequestId": "test" }, "@permanent": false } }""";
+
+    [Theory]
+    [InlineData($$"""{ "FrameType": "DataSetCompletion", "HasErrors": true, "Cancelled": false, "OneApiErrors": [{{ServerTimeoutError}}] }""")]
+    [InlineData($$"""{ "FrameType": "DataSetCompletion", "HasErrors": true, "Cancelled": true, "OneApiErrors": [{ "error": { "code": "General_BadRequest", "message": "Query execution has timed out." } }] }""")]
+    public async Task ExecuteQueryAsync_OnServerTimeoutInCompletion_UsesTimeoutGuidance(string completionFrame)
+    {
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(WithPrimaryResult(completionFrame)));
+
+        Assert.Contains("timed out", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("results were discarded", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnServerTimeoutInlineRow_UsesTimeoutGuidance()
+    {
+        var responseJson =
+            $$"""
+            [
+              {
+                "FrameType": "DataTable",
+                "TableKind": "PrimaryResult",
+                "Columns": [{ "ColumnName": "Value", "ColumnType": "long" }],
+                "Rows": [[1], { "OneApiErrors": [{{ServerTimeoutError}}] }]
+              },
+              { "FrameType": "DataSetCompletion", "HasErrors": true, "Cancelled": false }
+            ]
+            """;
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(responseJson));
+
+        Assert.StartsWith("Kusto stopped the query because it timed out", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("RequestExecutionTimeout: Query timed out.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(KustoTimeouts.Guidance, exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnResultSetTooLarge_UsesLimitGuidance()
+    {
+        var completion = $$"""{ "FrameType": "DataSetCompletion", "HasErrors": true, "Cancelled": false, "OneApiErrors": [{{ResultSetTooLargeError}}] }""";
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(WithPrimaryResult(completion)));
+
+        Assert.StartsWith("Kusto stopped the query because it exceeded a query limit", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("E_QUERY_RESULT_SET_TOO_LARGE", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("summarize", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("take", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Request is invalid", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("try again", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("..", exception.Message.Replace("...", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnOtherInlineError_AppendsKustoOneLineMessage()
+    {
+        const string frame =
+            """{ "error": { "code": "SEM0100", "message": "Request is invalid and cannot be executed.", "@type": "Kusto.Data.Exceptions.SemanticException", "@message": "'where' operator: Failed to resolve column named 'Foo'\n   at Kusto.Engine.Plan(Query q)\n   at Kusto.Engine.Run()", "@permanent": true } }""";
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(WithPrimaryResult(frame)));
+
+        Assert.Equal(
+            "Kusto reported an execution failure, so the returned results were discarded: SEM0100: 'where' operator: Failed to resolve column named 'Foo'.",
+            exception.Message);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnTransientInlineError_SuggestsRetry()
+    {
+        const string completion =
+            """{ "FrameType": "DataSetCompletion", "HasErrors": true, "OneApiErrors": [{ "error": { "code": "ServiceUnavailable", "message": "The service is busy.", "@permanent": false } }] }""";
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(WithPrimaryResult(completion)));
+
+        Assert.Contains("ServiceUnavailable: The service is busy.", exception.Message, StringComparison.Ordinal);
+        Assert.EndsWith("try again.", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnCompletionErrorWithoutDetails_UsesGenericMessage()
+    {
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            ExecuteResponseAsync(WithPrimaryResult("""{ "FrameType": "DataSetCompletion", "HasErrors": true }""")));
+
+        Assert.Equal(KustoExecutionErrors.GenericMessage, exception.Message);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnTimeoutInQueryStatus_UsesTimeoutGuidance()
+    {
+        const string responseJson =
+            """
+            {
+              "Tables": [
+                {
+                  "TableName": "PrimaryResult",
+                  "Columns": [{ "ColumnName": "Value", "DataType": "long" }],
+                  "Rows": [[1]]
+                },
+                {
+                  "TableName": "QueryStatus",
+                  "Columns": [{ "ColumnName": "Severity", "DataType": "int" }, { "ColumnName": "StatusCode", "DataType": "string" }, { "ColumnName": "StatusDescription", "DataType": "string" }],
+                  "Rows": [[2, "0x80DA0001", "Query execution has timed out."]]
+                }
+              ]
+            }
+            """;
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(responseJson));
+
+        Assert.Contains("0x80DA0001: Query execution has timed out.", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("--timeout", exception.Message, StringComparison.Ordinal);
+    }
+
+    private static string WithPrimaryResult(string frame)
+        => $$"""
+            [
+              {
+                "FrameType": "DataTable",
+                "TableKind": "PrimaryResult",
+                "Columns": [{ "ColumnName": "Value", "ColumnType": "long" }],
+                "Rows": [[1]]
+              },
+              {{frame}}
+            ]
+            """;
 
     [Theory]
     [InlineData(false, false, 0)]
@@ -221,7 +353,7 @@ public sealed class KustoHttpServiceTests
         var exception = await Assert.ThrowsAsync<UserFacingException>(() => ExecuteResponseAsync(responseJson, includeStatistics));
 
         Assert.Contains("results", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("private-diagnostic", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("private-diagnostic", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

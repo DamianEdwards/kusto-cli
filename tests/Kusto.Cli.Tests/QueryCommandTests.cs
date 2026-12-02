@@ -153,6 +153,54 @@ public sealed class QueryCommandTests
     }
 
     [Fact]
+    public async Task Query_WithShowTablesAndNoDatabase_NamesReplacementCommandLocally()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"kusto-query-show-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var variables = new Dictionary<string, string?>
+        {
+            ["KUSTO_HOME"] = root,
+            ["KUSTO_CONFIG_PATH"] = Path.Combine(root, "config.json"),
+            ["KUSTO_NOTES_PATH"] = Path.Combine(root, "notes.json"),
+            ["KUSTO_SCHEMA_CACHE_PATH"] = Path.Combine(root, "cache"),
+            ["KUSTO_HINTS"] = "off"
+        };
+        var original = variables.Keys.ToDictionary(key => key, Environment.GetEnvironmentVariable);
+        var originalError = Console.Error;
+        using var errorWriter = new StringWriter();
+        Console.SetError(errorWriter);
+
+        try
+        {
+            foreach (var (key, value) in variables)
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+
+            var exitCode = await CommandFactory.CreateRootCommand().Parse(
+                    ["query", ".show tables | where TableName startswith 'Storm'", "--cluster", "https://localhost:9"],
+                    new ParserConfiguration())
+                .InvokeAsync();
+
+            Assert.Equal(1, exitCode);
+            Assert.Contains(
+                "Run this instead: kusto table list --cluster localhost --database <database> --filter \"^Storm\"",
+                errorWriter.ToString(),
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(originalError);
+            foreach (var (key, value) in original)
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Query_WithOutputChartWidth_WithoutOutputChart_ReturnsError()
     {
         var rootCommand = CommandFactory.CreateRootCommand();

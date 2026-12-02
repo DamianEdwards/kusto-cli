@@ -720,7 +720,7 @@ public sealed class ContextManager(
 
         if (notes.Count == 0)
         {
-            guidance.Add("No notes are saved yet. Notes keep durable facts (which tables to use, key columns, filters, gotchas) for future sessions: kusto notes add --global|--cluster <c>|--database <d>|--table <t> \"<text>\". Write them as instructions for the next session (for example 'Prefer X over Y because ...') and save facts about the whole database at --database scope, not on one table. AI agents: ask the user before saving notes.");
+            guidance.Add("No notes are saved yet. Notes keep durable facts (which tables to use, key columns, filters, gotchas) for future sessions: kusto notes add --global|--cluster <c>|--database <d>|--table <t> \"<text>\". Write them as instructions for the next session (for example 'Prefer X over Y because ...') and save facts about the whole database at --database scope, not on one table. " + NoteGuidance.Hygiene + " AI agents: ask the user before saving notes.");
         }
 
         if (focus.IsSet &&

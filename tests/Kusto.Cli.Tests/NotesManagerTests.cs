@@ -164,6 +164,51 @@ public sealed class NotesManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task AddAsync_WarnsWhenTextLooksLikeACorrectionButStillSaves()
+    {
+        var stderr = new StringWriter();
+        var env = CreateEnvironment(standardError: stderr);
+        var database = NoteScope.ForDatabase(HelpUrl, "Samples");
+        await env.Manager.AddAsync(_config, database, "Use State for regions.", default);
+
+        await env.Manager.AddAsync(_config, database, "Prefer EventType over State; this replaces note #1.", default);
+        await env.Manager.AddAsync(_config, database, "Correction: State is upper case.", default);
+        await env.Manager.AddAsync(_config, database, "Supersedes help/Samples#1 for weather questions.", default);
+        await env.Manager.AddAsync(_config, database, "Tracks issue #42 in the C# client.", default);
+
+        var lines = stderr.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("kusto notes update help/Samples#1 ", lines[0], StringComparison.Ordinal);
+        Assert.Contains("kusto notes update <ref> ", lines[1], StringComparison.Ordinal);
+        Assert.Contains("kusto notes update help/Samples#1 ", lines[2], StringComparison.Ordinal);
+        Assert.All(lines, line => Assert.StartsWith("kusto: warning: ", line, StringComparison.Ordinal));
+        Assert.Equal(5, (await env.Store.ReadAsync(_config, default)).CountNotes());
+    }
+
+    [Fact]
+    public async Task SnippetWithFixedDates_WarnsOnAddAndUpdateButStillSaves()
+    {
+        var stderr = new StringWriter();
+        var env = CreateEnvironment(standardError: stderr);
+        var database = NoteScope.ForDatabase(HelpUrl, "Samples");
+
+        await env.Manager.AddSnippetAsync(_config, database, "recentStorms", "// datetime(2020-01-01) in a comment is fine\nlet recentStorms = StormEvents | where StartTime > ago(7d);", default);
+        Assert.Equal(string.Empty, stderr.ToString());
+
+        await env.Manager.AddSnippetAsync(_config, database, "stormWindow", "let stormWindow = StormEvents | where StartTime between (datetime(2007-01-01) .. datetime(2007-02-01));", default);
+        Assert.Contains("fixed datetime(...) values", stderr.ToString(), StringComparison.Ordinal);
+
+        var updateErrors = new StringWriter();
+        var updateEnv = CreateEnvironment(standardError: updateErrors);
+        await updateEnv.Manager.UpdateAsync(_config, new NoteReference(database, 1), "let recentStorms = StormEvents | where StartTime > datetime(2007-06-01);", null, default);
+        Assert.Contains("start/end parameters", updateErrors.ToString(), StringComparison.Ordinal);
+
+        var notes = (await env.Store.ReadAsync(_config, default)).GetNotes(database);
+        Assert.Equal(2, notes.Count);
+        Assert.Contains("datetime(2007-06-01)", notes[0].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task UpdateAndDelete_ByReference()
     {
         var env = CreateEnvironment();

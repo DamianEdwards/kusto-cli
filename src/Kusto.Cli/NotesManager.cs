@@ -215,6 +215,11 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, scope, id);
+        if (NoteGuidance.LooksLikeCorrection(config, scope, normalizedText, out var correctedRef))
+        {
+            _standardError.WriteLine(NoteGuidance.CreateCorrectionWarning(correctedRef));
+        }
+
         return new CliOutput
         {
             Message = $"Saved note {noteRef ?? id.ToString(CultureInfo.InvariantCulture)} to {scope}.",
@@ -259,6 +264,11 @@ public sealed class NotesManager(
 
         var noteRef = NoteReferences.TryFormat(config, scope, id);
         var refText = noteRef ?? id.ToString(CultureInfo.InvariantCulture);
+        if (NoteGuidance.HasDateTimeLiteral(normalizedText))
+        {
+            _standardError.WriteLine(NoteGuidance.FixedDatesWarning);
+        }
+
         var lines = new List<string>
         {
             $"Saved KQL snippet '{snippetName}' as {refText} to {scope}.",
@@ -327,6 +337,11 @@ public sealed class NotesManager(
         }, cancellationToken);
 
         var noteRef = NoteReferences.TryFormat(config, reference.Scope, reference.Id);
+        if (normalizedText is not null && updated.IsKqlSnippet && NoteGuidance.HasDateTimeLiteral(normalizedText))
+        {
+            _standardError.WriteLine(NoteGuidance.FixedDatesWarning);
+        }
+
         return new CliOutput
         {
             Message = $"Updated note {noteRef ?? reference.Id.ToString(CultureInfo.InvariantCulture)} in {reference.Scope}.",
