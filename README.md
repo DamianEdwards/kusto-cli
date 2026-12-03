@@ -23,9 +23,9 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Manage known clusters (`cluster` command group)
 - Manage databases and defaults (`database` command group)
 - Browse tables, schema details, and offline table data (`table` command group)
-- Run KQL from inline text, files, or stdin (`query`)
+- Run KQL from inline text, files, or stdin (`query`), with `--timeout` to allow long-running queries up to 1 hour
 - Show copy/paste-ready examples and aliases (`examples`)
-- Include Azure Data Explorer Web Explorer deeplinks in query results
+- Include Azure Data Explorer Web Explorer deeplinks in query results (omit them with `--no-explorer-url` to keep output small)
 - Surface Kusto `render` metadata in query results when visualization annotations are returned
 - Render compatible `render` results as terminal charts with `--chart`, as Mermaid in markdown output, or as PNG images via `--output-chart`
 - Show optional query execution statistics with `--show-stats`
@@ -33,7 +33,9 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Optional per-cluster Windows Account Manager (WAM) work-account sign-in for cross-tenant clusters (`cluster login`/`logout`, Windows-only, Azure Public Cloud)
 - Multiple output formats (`human`, `json`, `markdown`/`md`, plus query-only `csv`)
 - Saved notes scoped globally or to a cluster, database, or table (`notes`), with bounded listings, search, and inheritance into `show` commands
+- Saved KQL snippets (`notes add --kql`) that are prepended to queries with `query --use`, resolved from the nearest table, database, cluster, or global scope
 - A bounded, offline starting overview of defaults, clusters, known databases, and saved notes for people and AI agents (`context`)
+- Short hints on stderr that point to relevant saved notes and suggest saving useful facts, with wording for AI agents when one is detected (turn off with `KUSTO_HINTS=off`)
 - Optional offline table data with TTL-based schema revalidation and import/export support
 - Configurable log verbosity with structured console/file logging
 - Signed and attested installers plus checksum/provenance-verifying self-update
