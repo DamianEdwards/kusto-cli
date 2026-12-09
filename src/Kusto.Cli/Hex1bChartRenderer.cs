@@ -28,11 +28,9 @@ internal static class Hex1bChartRenderer
         await using var terminal = Hex1bTerminal.CreateBuilder()
             .WithHeadless()
             .WithDimensions(ChartWidth, ChartHeight)
-            .WithHex1bApp((app, options) =>
-            {
-                options.EnableDefaultCtrlCExit = false;
-                return ctx => BuildWidget(ctx, chart);
-            })
+            .WithHex1bApp(
+                options => options.EnableDefaultCtrlCExit = false,
+                ctx => BuildWidget(ctx, chart))
             .Build();
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

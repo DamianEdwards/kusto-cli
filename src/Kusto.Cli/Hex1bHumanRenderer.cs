@@ -247,11 +247,9 @@ internal static class Hex1bHumanRenderer
         await using var terminal = Hex1bTerminal.CreateBuilder()
             .WithHeadless()
             .WithDimensions(dimensions.Width, dimensions.Height)
-            .WithHex1bApp((app, options) =>
-            {
-                options.EnableDefaultCtrlCExit = false;
-                return ctx => buildWidget(ctx);
-            })
+            .WithHex1bApp(
+                options => options.EnableDefaultCtrlCExit = false,
+                ctx => buildWidget(ctx))
             .Build();
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
