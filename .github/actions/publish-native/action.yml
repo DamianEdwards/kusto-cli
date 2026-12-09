@@ -26,7 +26,7 @@ runs:
       uses: ./.github/actions/setup-windows-storage
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
       with:
         dotnet-version: '10.0.x'
 
@@ -40,7 +40,7 @@ runs:
       run: ./scripts/Test-PackagedArchive.ps1 -RuntimeIdentifier '${{ inputs.runtime-identifier }}' -Version '${{ inputs.version }}' -ArtifactsDirectory '${{ inputs.artifacts-directory }}' -SkipPublish
 
     - name: Upload artifact
-      uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.artifacts-directory }}/*

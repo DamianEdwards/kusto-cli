@@ -1,0 +1,15 @@
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      # GitHub Actions supports concurrency.queue, but actionlint doesn't know it yet.
+      - 'unexpected key "queue" for "concurrency" section'
+      # Style-only: separate >> redirects to $GITHUB_OUTPUT/$GITHUB_STEP_SUMMARY are intentional.
+      - 'SC2129:'
+  .github/workflows/publish-release.yml:
+    ignore:
+      # The empty default_post_release_phase choice is intentional.
+      - 'string should not be empty'
+  .github/workflows/attest-install-scripts.yml:
+    ignore:
+      # False positive: actionlint replaces ${{ github.ref_name }} with a placeholder before shellcheck runs.
+      - 'SC2193:'
