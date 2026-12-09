@@ -90,10 +90,10 @@ try
                 default { throw "Unsupported Windows architecture in runtime identifier '$RuntimeIdentifier'." }
             }
 
-            @('kusto.exe', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', $msalRuntime, 'libsodium.dll', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json')
+            @('kusto.exe', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll', $msalRuntime, 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json')
         }
-        'linux' { @('kusto', 'libSkiaSharp.so', 'libHarfBuzzSharp.so', 'libsodium.so', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json') }
-        'osx'   { @('kusto', 'libSkiaSharp.dylib', 'libHarfBuzzSharp.dylib', 'libsodium.dylib', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json') }
+        'linux' { @('kusto', 'libSkiaSharp.so', 'libHarfBuzzSharp.so', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json') }
+        'osx'   { @('kusto', 'libSkiaSharp.dylib', 'libHarfBuzzSharp.dylib', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'payload-manifest.json') }
         default { throw "Unsupported platform '$platform'." }
     }
 
