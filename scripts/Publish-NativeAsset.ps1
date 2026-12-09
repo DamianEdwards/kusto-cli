@@ -107,7 +107,6 @@ function Get-RequiredPayloadFileNames
                 'libSkiaSharp.dll',
                 'libHarfBuzzSharp.dll',
                 $msalRuntime,
-                'libsodium.dll',
                 'LICENSE',
                 'THIRD-PARTY-NOTICES.md',
                 'payload-manifest.json'
@@ -119,7 +118,6 @@ function Get-RequiredPayloadFileNames
                 $BinaryName,
                 'libSkiaSharp.so',
                 'libHarfBuzzSharp.so',
-                'libsodium.so',
                 'LICENSE',
                 'THIRD-PARTY-NOTICES.md',
                 'payload-manifest.json'
@@ -131,7 +129,6 @@ function Get-RequiredPayloadFileNames
                 $BinaryName,
                 'libSkiaSharp.dylib',
                 'libHarfBuzzSharp.dylib',
-                'libsodium.dylib',
                 'LICENSE',
                 'THIRD-PARTY-NOTICES.md',
                 'payload-manifest.json'
