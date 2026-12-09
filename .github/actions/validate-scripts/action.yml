@@ -82,7 +82,7 @@ runs:
 
     - name: Setup .NET
       if: steps.changes.outputs.should-run == 'true'
-      uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
       with:
         dotnet-version: '10.0.x'
 
