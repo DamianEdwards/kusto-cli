@@ -21,6 +21,12 @@ updates:
     schedule:
       interval: "daily"
     groups:
+      # Only exercised by manually-run release workflows; not covered by PR checks, so never auto-merged.
+      github-actions-release-only:
+        patterns:
+          - "actions/attest"
+          - "azure/artifact-signing-action"
+          - "azure/login"
       github-actions:
         patterns:
           - "*"
