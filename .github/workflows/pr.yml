@@ -13,6 +13,28 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ACTIONLINT_VERSION: '1.7.12'
+      ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+      - name: Lint workflows
+        shell: bash
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
   validate-scripts:
     runs-on: ubuntu-latest
     steps:
@@ -37,6 +59,9 @@ jobs:
 
   test:
     needs: [validate-scripts]
+    permissions:
+      contents: read
+      checks: write
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +91,14 @@ jobs:
             ./test-results/*.trx
             ./test-results/*.html
           retention-days: 30
+      # Fork PRs get a read-only token that can't create check runs.
+      - name: Publish test results
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525
+        with:
+          name: Test Results (${{ matrix.os }})
+          path: ./test-results/*.trx
+          reporter: dotnet-trx
 
   publish-aot:
     needs: [build]
@@ -102,3 +135,30 @@ jobs:
           version: 0.0.0-pr.${{ github.event.pull_request.number }}
           artifacts-directory: './artifacts/pr-win-arm64'
           artifact-name: native-pr-win-arm64
+
+  # Exercises the artifact download path CI uses to build release bundles.
+  verify-artifacts:
+    needs: [publish-windows-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download PR artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-pr-*
+          path: ./artifacts/pr
+          merge-multiple: true
+      - name: Verify downloaded assets
+        shell: bash
+        working-directory: ./artifacts/pr
+        env:
+          EXPECTED_VERSION: 0.0.0-pr.${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          ls -la
+          test "$(jq -r '.runtimeIdentifier' kusto-win-arm64.json)" = win-arm64
+          test "$(jq -r '.version' kusto-win-arm64.json)" = "$EXPECTED_VERSION"
+          asset=$(jq -r '.assetName' kusto-win-arm64.json)
+          test -f "$asset"
+          test "$(sha256sum "$asset" | cut -d' ' -f1)" = "$(jq -r '.sha256' kusto-win-arm64.json)"
