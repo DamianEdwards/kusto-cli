@@ -5,6 +5,20 @@ namespace Kusto.Cli.Tests;
 public sealed class ParserTests
 {
     [Fact]
+    public void Parse_DashboardCommands_AcceptFilesStdinAndDestructiveConfirmationOverride()
+    {
+        var root = CommandFactory.CreateRootCommand();
+        Assert.Empty(root.Parse(["dashboard", "export", "id", "--output", "dashboard.json"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "update", "id", "-", "--etag", "revision"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "delete", "id", "-f"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "add", "buildout", "id", "--description", "UI delays"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "create", "-", "--save", "buildout"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "list", "--saved"]).Errors);
+        Assert.Empty(root.Parse(["dashboard", "rm", "buildout"]).Errors);
+        Assert.NotEmpty(root.Parse(["dashboard", "validate"]).Errors);
+    }
+
+    [Fact]
     public void Parse_AllowsMarkdownAlias()
     {
         var rootCommand = CommandFactory.CreateRootCommand();

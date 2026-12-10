@@ -34,13 +34,31 @@ public static class CliRunner
         params OutputFormat[] supportedFormats)
         => RunAsync(formatToken, logLevelToken, commandAction, static logLevel => CreateRuntime(logLevel), cancellationToken, supportedFormats);
 
-    internal static async Task<int> RunAsync(
+    internal static Task<int> RunAsync(
         string formatToken,
         string? logLevelToken,
         Func<CliRuntime, CancellationToken, Task<CliOutput>> commandAction,
         Func<LogLevel?, CliRuntime> runtimeFactory,
         CancellationToken cancellationToken,
         params OutputFormat[] supportedFormats)
+        => RunCoreAsync(formatToken, logLevelToken, commandAction, runtimeFactory, cancellationToken, supportedFormats, checkForUpdates: true);
+
+    internal static Task<int> RunOfflineAsync(
+        string formatToken,
+        string? logLevelToken,
+        Func<CliRuntime, CancellationToken, Task<CliOutput>> commandAction,
+        CancellationToken cancellationToken)
+        => RunCoreAsync(formatToken, logLevelToken, commandAction, static logLevel => CreateRuntime(logLevel),
+            cancellationToken, DefaultSupportedFormats, checkForUpdates: false);
+
+    private static async Task<int> RunCoreAsync(
+        string formatToken,
+        string? logLevelToken,
+        Func<CliRuntime, CancellationToken, Task<CliOutput>> commandAction,
+        Func<LogLevel?, CliRuntime> runtimeFactory,
+        CancellationToken cancellationToken,
+        OutputFormat[] supportedFormats,
+        bool checkForUpdates)
     {
         OutputFormat format;
         LogLevel? logLevel;
@@ -61,7 +79,7 @@ public static class CliRunner
         }
 
         var runtime = runtimeFactory(logLevel);
-        var updateChecker = BackgroundUpdateChecker.Create(runtime.Logger);
+        var updateChecker = checkForUpdates ? BackgroundUpdateChecker.Create(runtime.Logger) : null;
 
         try
         {

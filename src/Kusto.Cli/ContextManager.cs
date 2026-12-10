@@ -92,6 +92,21 @@ public sealed class ContextManager(
             candidates.Add(new Candidate(CandidateKind.Database, [CreateListVariant(result.Databases, database, database.Cluster.Length + database.Database.Length, summarized: false)]));
         }
 
+        foreach (var dashboard in config.Dashboards ?? [])
+        {
+            var info = new ContextDashboardInfo
+            {
+                Name = dashboard.Name,
+                Id = dashboard.Id,
+                Url = DashboardDefinition.GetUrl(Guid.ParseExact(dashboard.Id, "D")).AbsoluteUri,
+                Title = dashboard.Title,
+                Description = dashboard.Description
+            };
+            candidates.Add(new Candidate(
+                CandidateKind.Dashboard,
+                [CreateListVariant(result.Dashboards, info, info.Name.Length + info.Url.Length + (info.Title?.Length ?? 0) + (info.Description?.Length ?? 0), summarized: false)]));
+        }
+
         var remaining = new List<NotesManager.ScopedNote>();
         foreach (var note in notes.Where(note => note.Scope.Kind != NoteScopeKind.Global && !note.Note.IsKqlSnippet))
         {
@@ -196,6 +211,7 @@ public sealed class ContextManager(
             Notes = noteCandidates,
             Clusters = candidates.Count(candidate => candidate.Kind == CandidateKind.Cluster),
             Databases = candidates.Count(candidate => candidate.Kind == CandidateKind.Database),
+            Dashboards = candidates.Count(candidate => candidate.Kind == CandidateKind.Dashboard),
             SummarizedNotes = noteCandidates
         };
         var reservedFooter = BuildFooter(reserved, maxChars, includeZeroCounts: true);
@@ -242,6 +258,9 @@ public sealed class ContextManager(
                     case CandidateKind.Cluster:
                         actual.Clusters++;
                         break;
+                    case CandidateKind.Dashboard:
+                        actual.Dashboards++;
+                        break;
                     default:
                         actual.Databases++;
                         break;
@@ -250,7 +269,7 @@ public sealed class ContextManager(
         }
 
         result.Omitted = actual;
-        result.Truncated = actual.Notes + actual.Clusters + actual.Databases + actual.SummarizedNotes > 0;
+        result.Truncated = actual.Notes + actual.Clusters + actual.Databases + actual.Dashboards + actual.SummarizedNotes > 0;
         return CreateOutput(config, result, format, BuildFooter(actual, maxChars));
     }
 
@@ -320,6 +339,11 @@ public sealed class ContextManager(
         if (includeZeroCounts || omitted.Clusters > 0)
         {
             omittedParts.Add(NotesManager.FormatCount(omitted.Clusters, "cluster"));
+        }
+
+        if (includeZeroCounts || omitted.Dashboards > 0)
+        {
+            omittedParts.Add(NotesManager.FormatCount(omitted.Dashboards, "dashboard"));
         }
 
         var details = new List<string>();
@@ -481,6 +505,19 @@ public sealed class ContextManager(
                 }
 
                 buffer.AppendLine($"{bullet}{Code($"{database.Cluster}/{database.Database}")} ({string.Join("; ", details)})");
+            }
+        }
+
+        if (result.Dashboards.Count > 0)
+        {
+            Heading("Dashboards (kusto dashboard show|export|open <name>)");
+            foreach (var dashboard in result.Dashboards)
+            {
+                var title = dashboard.Title is null || string.Equals(dashboard.Title, dashboard.Name, StringComparison.Ordinal)
+                    ? string.Empty
+                    : $" \"{SanitizeLine(dashboard.Title, markdown)}\"";
+                var description = dashboard.Description is null ? string.Empty : $": {SanitizeLine(dashboard.Description, markdown)}";
+                buffer.AppendLine($"{bullet}{Code(dashboard.Name)}{title} ({dashboard.Url}){description}");
             }
         }
 
@@ -883,7 +920,8 @@ public sealed class ContextManager(
     {
         Note,
         Cluster,
-        Database
+        Database,
+        Dashboard
     }
 
     private sealed record Variant(Action Add, Action Remove, int Estimate, bool Summarized);

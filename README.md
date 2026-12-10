@@ -403,7 +403,11 @@ After a successful command, `kusto` may print up to two hints to stderr (never s
 |---|---|---|
 | Notes available | `query`, `table list`, or `database show` against a database where saved notes apply that the command didn't print. For `query`, table notes count only when the table name appears as a whole word in the query text. Scopes you read (`notes show`, `notes list`, focused `kusto context`) or wrote (`notes add`/`update`) in the last 4 hours are skipped. | Once per 4 hours per database (and set of referenced tables) |
 | Save notes | `query` that reads a table succeeds against a database with no database or table notes. Self-contained queries such as `print 1` don't trigger it. | Once per 24 hours per database |
-| Run `kusto context` | An AI agent is detected and runs any command except `context` or `notes`, and `kusto context` hasn't run in the last 12 hours. | Once per 12 hours |
+| Run `kusto context` | An AI agent is detected and runs any command except `context`, `notes`, or `dashboard list --saved`, and `kusto context` hasn't run in the last 12 hours. | Once per 12 hours |
+| Save dashboard | `dashboard show`, `export`, `update`, `open`, or `create` (without `--save`) targets a dashboard that isn't saved. Suggests a `kusto dashboard add` command with a name based on the title. | Once per 24 hours per dashboard |
+| Test tile queries | `dashboard export` of a dashboard with Kusto data sources. Gives a `kusto query` command for each data source (up to two) and names any dashboard parameters you'll need to declare with `let`. | Once per 12 hours per dashboard |
+
+`dashboard create` and `dashboard update` also check the definition against the bundled schema (versions 20 and 93) before sending it. If the check fails, a `kusto: warning:` line on stderr names the failing paths, but the write still goes ahead.
 
 Hints are shown to people too. When an agent is detected (from the same environment variables the .NET SDK and Aspire CLI use), the wording is addressed to the agent and always tells it to ask the user before saving notes. Every hint includes a copy-pasteable command with resolved cluster and database names. Turn hints off with `KUSTO_HINTS=off` or `"hints": "off"` in `config.json` (see [Hints](#hints)).
 
@@ -417,6 +421,30 @@ These options are available on all commands:
 | `--log-level` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None` | not set | Enables console logging at the selected level (logs are always written to file). |
 | `-h`, `--help` | n/a | n/a | Show help. |
 | `--version` | n/a | n/a | Show version. |
+
+## Experimental ADX dashboards
+
+`kusto dashboard` manages Azure Public Cloud Azure Data Explorer dashboards using the unsupported API behind the ADX web app. The API can change without notice. It does not use Kusto cluster or database defaults. For remote commands, install Azure CLI and run `az login` as a user in the dashboard's tenant. Dashboard permissions still apply. Fabric dashboards, sovereign clouds, WAM, and non-user authentication are not supported.
+
+```powershell
+kusto dashboard add buildout https://dataexplorer.azure.com/dashboards/<id> --description "UI delay trends"
+kusto dashboard list --format json
+kusto dashboard list --saved
+kusto dashboard show buildout --format json
+kusto dashboard export buildout --output .\dashboard.json
+kusto dashboard validate .\dashboard.json
+kusto dashboard create .\dashboard.json --save buildout-copy --format json
+kusto dashboard update buildout .\dashboard.json
+kusto dashboard open buildout
+kusto dashboard delete buildout-copy
+kusto dashboard remove buildout
+```
+
+**Saved dashboards.** `dashboard add <name> <id-or-url>` checks the dashboard with ADX and saves its name, ID, title, and optional `--description` in `config.json`. After that, any command that takes a dashboard accepts the saved name, UUID, or `https://dataexplorer.azure.com/dashboards/<id>` link. `kusto context` lists saved dashboards offline, so agents can find them without IDs. `create --save <name>` saves a new dashboard as soon as it's created. `update` refreshes the saved title, `delete` also forgets the saved entry, and `remove` (alias `rm`) only forgets it locally.
+
+`list` shows your ADX dashboard catalog with saved names, plus saved dashboards that aren't in the catalog (for example, ones shared by link). `list --saved` shows only saved dashboards and doesn't contact ADX. `show --format json` returns the service document; `export` emits the dashboard JSON on stdout unless `--output` is supplied (it won't overwrite a file). `validate`, `create`, and `update` accept `-` for stdin. Offline `validate` supports published schema versions 20 and 93; it doesn't run KQL, verify permissions, or check data-source connectivity. `create` ignores the input's dashboard ID and eTag and returns a new ID and link.
+
+For updates, start from an export of the **target** dashboard. Keep its original `eTag` in the file, or pass the original revision via `--etag` if the file omits it. If another edit wins, export again and merge your changes before retrying. `delete` prompts for confirmation unless you pass `--force`.
 
 ## Command reference
 
@@ -471,6 +499,7 @@ These options are available on all commands:
 | `--purge-offline-data` | `table` | Remove offline data for tables that no longer exist. Alias: `-p`. |
 | `--clear-offline-data` | `table [<table>]` | Clear offline data for one table or for all tables. Alias: `-c`. |
 | `--force` | destructive `table` / `table notes` / `notes clear` / `notes purge` actions | Skip the confirmation prompt when clearing or purging. Alias: `-f`. |
+| `--force` | `dashboard delete` | Skip the dashboard deletion confirmation prompt. Alias: `-f`. |
 | `--use` | `cluster add` | Also set the added cluster as the active/default cluster. |
 | `--auth <default\|wam>` | `cluster add` | Authentication mode for the cluster. Default is `default` (`DefaultAzureCredential`). `wam` uses Windows broker sign-in and requires `--tenant` and `--account`. |
 | `--tenant <tenantId>` | `cluster add`, `cluster login` | Entra tenant GUID to authenticate against. Required with `--auth wam`; on `cluster login` it sets/updates the saved tenant. |

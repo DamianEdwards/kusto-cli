@@ -76,6 +76,26 @@ public sealed class ContextManagerTests : IDisposable
         Assert.DoesNotContain("Output truncated", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task BuildAsync_ListsSavedDashboardsAfterDatabases()
+    {
+        _config.Dashboards =
+        [
+            new KnownDashboard { Name = "buildout", Id = "8044f22a-9883-44c4-9c98-ee7ec3a30948", Title = "Feature buildout", Description = "UI delay trends" }
+        ];
+
+        var output = await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Human, default);
+        var text = _formatter.Format(output, OutputFormat.Human);
+
+        Assert.True(text.IndexOf("Databases", StringComparison.Ordinal) < text.IndexOf("Dashboards", StringComparison.Ordinal));
+        Assert.Contains(
+            "buildout \"Feature buildout\" (https://dataexplorer.azure.com/dashboards/8044f22a-9883-44c4-9c98-ee7ec3a30948): UI delay trends",
+            text,
+            StringComparison.Ordinal);
+        var result = Deserialize(await CreateManager().BuildAsync(_config, new ContextOptions(), OutputFormat.Json, default));
+        Assert.Equal("buildout", Assert.Single(result.Dashboards).Name);
+    }
+
     [Theory]
     [InlineData(OutputFormat.Human)]
     [InlineData(OutputFormat.Markdown)]

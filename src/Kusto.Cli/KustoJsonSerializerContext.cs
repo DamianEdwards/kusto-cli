@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Kusto.Cli;
@@ -9,9 +10,12 @@ namespace Kusto.Cli;
     PropertyNameCaseInsensitive = true,
     WriteIndented = true)]
 [JsonSerializable(typeof(CliOutput))]
+[JsonSerializable(typeof(JsonObject))]
+[JsonSerializable(typeof(JsonArray))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(Dictionary<string, string?>))]
 [JsonSerializable(typeof(KnownCluster))]
+[JsonSerializable(typeof(KnownDashboard))]
 [JsonSerializable(typeof(ClusterAuthentication))]
 [JsonSerializable(typeof(KustoConfig))]
 [JsonSerializable(typeof(SchemaCacheConfig))]
