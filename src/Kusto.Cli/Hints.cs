@@ -9,10 +9,14 @@ public static class HintIds
     public const string NotesAvailable = "notes-available";
     public const string SaveNotes = "save-notes";
     public const string Context = "context";
+    public const string SaveDashboard = "save-dashboard";
+    public const string TestDashboardQueries = "dashboard-test-queries";
 
     public static readonly TimeSpan NotesAvailableThrottle = TimeSpan.FromHours(4);
     public static readonly TimeSpan SaveNotesThrottle = TimeSpan.FromHours(24);
     public static readonly TimeSpan ContextThrottle = TimeSpan.FromHours(12);
+    public static readonly TimeSpan SaveDashboardThrottle = TimeSpan.FromHours(24);
+    public static readonly TimeSpan TestDashboardQueriesThrottle = TimeSpan.FromHours(12);
 }
 
 /// <summary>

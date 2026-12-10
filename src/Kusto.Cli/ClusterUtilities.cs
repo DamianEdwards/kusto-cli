@@ -338,6 +338,7 @@ public static class ClusterUtilities
         }
 
         config.SchemaCache.Overrides = normalizedOverrides;
+        config.Dashboards = DashboardReferences.Normalize(config.Dashboards);
 
         return config;
     }

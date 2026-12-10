@@ -26,6 +26,7 @@
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Identity.Broker" Version="1.7.0" />
     <PackageReference Include="Hex1b" Version="0.176.0" />
+    <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
     <PackageReference Include="Microsoft.Azure.Kusto.Language" Version="12.4.1" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
@@ -33,6 +34,10 @@
     <PackageReference Include="ScottPlot" Version="5.1.59" />
     <PackageReference Include="Sigstore" Version="1.1.1" />
     <PackageReference Include="System.CommandLine" Version="3.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="DashboardSchemas\*.json" />
   </ItemGroup>
 
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">

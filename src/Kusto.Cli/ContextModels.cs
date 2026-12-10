@@ -29,6 +29,10 @@ public sealed class ContextResult
     public List<NoteListItem> GlobalNotes { get; set; } = [];
     public List<ContextClusterInfo> Clusters { get; set; } = [];
     public List<ContextDatabaseInfo> Databases { get; set; } = [];
+
+    /// <summary>Saved ADX dashboards (<c>kusto dashboard add</c>).</summary>
+    public List<ContextDashboardInfo> Dashboards { get; set; } = [];
+
     public List<NoteListItem> FocusedNotes { get; set; } = [];
 
     /// <summary>Saved KQL snippets (names and summaries) for <c>kusto query --use</c>.</summary>
@@ -44,6 +48,7 @@ public sealed class ContextOmittedCounts
     public int Notes { get; set; }
     public int Clusters { get; set; }
     public int Databases { get; set; }
+    public int Dashboards { get; set; }
 
     /// <summary>Notes shown as a one-line summary instead of their full text.</summary>
     public int SummarizedNotes { get; set; }
@@ -61,6 +66,19 @@ public sealed class ContextDefaultsInfo
     public string? Cluster { get; init; }
     public string? ClusterUrl { get; init; }
     public string? Database { get; init; }
+}
+
+public sealed class ContextDashboardInfo
+{
+    public string Name { get; init; } = string.Empty;
+    public string Id { get; init; } = string.Empty;
+    public string Url { get; init; } = string.Empty;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
 }
 
 public sealed class ContextClusterInfo

@@ -9,6 +9,8 @@ public sealed class CliOutput
     public string? Message { get; init; }
     public TabularData? Table { get; init; }
     public Dictionary<string, string?>? Properties { get; init; }
+    [JsonIgnore]
+    internal string? RawText { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WebExplorerUrl { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -68,6 +70,7 @@ public sealed class CliJsonPayload
         ArgumentNullException.ThrowIfNull(typeInfo);
         return new CliJsonPayload(() => JsonSerializer.Serialize(value, typeInfo));
     }
+
 
     public string Serialize() => _serialize();
 }
@@ -233,6 +236,9 @@ public sealed class KustoConfig
     /// <summary><c>on</c> (default) or <c>off</c>. The <c>KUSTO_HINTS</c> environment variable takes precedence.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Hints { get; set; }
+    /// <summary>Saved ADX dashboards; null when none are saved so existing config files stay unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<KnownDashboard>? Dashboards { get; set; }
 }
 
 public sealed class KnownCluster
@@ -241,6 +247,16 @@ public sealed class KnownCluster
     public string Url { get; set; } = string.Empty;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClusterAuthentication? Authentication { get; set; }
+}
+
+public sealed class KnownDashboard
+{
+    public string Name { get; set; } = string.Empty;
+    public string Id { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; set; }
 }
 
 /// <summary>

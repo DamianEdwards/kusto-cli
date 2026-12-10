@@ -8,7 +8,7 @@ public sealed class OutputFormatter : IOutputFormatter
 {
     public string Format(CliOutput output, OutputFormat format)
     {
-        return format switch
+        return output.RawText ?? (format switch
         {
             OutputFormat.Json => output.JsonPayload is { } payload
                 ? payload.Serialize()
@@ -16,7 +16,7 @@ public sealed class OutputFormatter : IOutputFormatter
             OutputFormat.Markdown => FormatMarkdown(output),
             OutputFormat.Csv => FormatCsv(output),
             _ => FormatHuman(output)
-        };
+        });
     }
 
     private static string FormatHuman(CliOutput output)

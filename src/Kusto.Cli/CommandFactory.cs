@@ -32,6 +32,7 @@ public static class CommandFactory
             ContextCommands.Create(formatOption, logLevelOption),
             BuildClusterCommand(formatOption, logLevelOption),
             BuildDatabaseCommand(formatOption, logLevelOption),
+            DashboardCommands.Create(formatOption, logLevelOption),
             BuildTableCommand(formatOption, logLevelOption),
             NotesCommands.Create(formatOption, logLevelOption),
             BuildQueryCommand(formatOption, logLevelOption),
