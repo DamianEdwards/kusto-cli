@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version_bump:
-        description: Version bump type (auto, patch, minor, major)
+        description: Version bump type (use none to change phase without changing the base)
         required: true
         default: auto
         type: choice
-        options: [auto, patch, minor, major]
+        options: [auto, none, patch, minor, major]
       phase:
         description: Target release phase
         required: true

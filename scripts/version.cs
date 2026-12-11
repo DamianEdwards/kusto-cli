@@ -88,7 +88,7 @@ rootCommand.Subcommands.Add(advanceCommand);
 
 var bumpCommand = new Command("bump", "Apply a version bump and/or phase change.");
 var bumpStateOption = new Option<string>("--state") { Description = "Current version state as JSON.", Required = true };
-var versionBumpOption = new Option<string>("--version-bump") { Description = "Version bump type: auto, patch, minor, major.", Required = true };
+var versionBumpOption = new Option<string>("--version-bump") { Description = "Version bump type: auto, none (change phase only), patch, minor, major.", Required = true };
 var phaseOption = new Option<string>("--phase") { Description = "Target phase: pre, rc, rtm.", Required = true };
 var bumpReleasesJsonOption = new Option<string?>("--releases-json") { Description = "JSON array of shipped releases for validation." };
 bumpCommand.Options.Add(bumpStateOption);
@@ -275,6 +275,8 @@ static BumpResult BumpVersion(VersionState state, string versionBump, string tar
 
     switch (versionBump.ToLowerInvariant())
     {
+        case "none":
+            break;
         case "auto":
             if (targetOrder <= currentOrder)
             {
