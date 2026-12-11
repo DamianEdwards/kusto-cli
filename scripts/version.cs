@@ -337,6 +337,14 @@ static ValidationResult ValidateVersion(string version, string? releasesJson)
 
     foreach (var shipped in shippedVersions)
     {
+        // Same-base Dev builds can sort after an official pre-release when changing phase.
+        if (!IsDevVersion(proposedVersion)
+            && IsDevVersion(shipped)
+            && proposedVersion.Version == shipped.Version)
+        {
+            continue;
+        }
+
         if (proposedVersion <= shipped)
         {
             return new ValidationResult(false, $"Version {version} is not greater than existing release {shipped}.");
@@ -345,6 +353,10 @@ static ValidationResult ValidateVersion(string version, string? releasesJson)
 
     return new ValidationResult(true, null);
 }
+
+static bool IsDevVersion(NuGetVersion version)
+    => version.IsPrerelease
+       && version.ReleaseLabels.Contains("dev", StringComparer.OrdinalIgnoreCase);
 
 static int PhaseOrder(string phase) => phase switch
 {
