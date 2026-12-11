@@ -283,9 +283,14 @@ jobs:
           gh release create "$TAG" \
             --repo '${{ github.repository }}' \
             "${EXTRA_ARGS[@]}" \
+            --verify-tag \
             --title "$TAG" \
             --generate-notes \
-            ./artifacts/release/*
+            ./artifacts/release/kusto-*.zip \
+            ./artifacts/release/kusto-*.tar.gz \
+            ./artifacts/release/checksums.txt \
+            ./artifacts/release/release-metadata.json \
+            ./artifacts/release/attestations.jsonl
       - name: Verify existing published release before recovery
         if: needs.prepare-release.outputs.release_exists == 'true'
         env:
