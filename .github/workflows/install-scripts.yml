@@ -110,7 +110,7 @@ jobs:
             $scriptText = $scriptText.Replace("@ARCHIVE_VERIFIER_$($arch.ToUpperInvariant())_SHA256@", $hash)
           }
           if ($scriptText -match '@ARCHIVE_VERIFIER_[A-Z0-9_]+@') { throw 'Installer archive verifier metadata was not stamped.' }
-          Set-Content -LiteralPath $installer -Value $scriptText -Encoding utf8BOM -NoNewline
+          Set-Content -LiteralPath $installer -Value $scriptText -Encoding utf8NoBOM -NoNewline
       - name: Sign install.ps1
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
         with:
@@ -135,7 +135,11 @@ jobs:
           exclude-interactive-browser-credential: true
       - name: Verify signed install.ps1
         shell: pwsh
-        run: ./scripts/Test-InstallerProvenance.ps1 -Scenario InstallerDefaults -InstallerScriptPath './artifacts/install-script/install.ps1' -BinaryPath './artifacts/install-script/install.ps1'
+        run: |
+          $installer = './artifacts/install-script/install.ps1'
+          ./scripts/Test-InstallerProvenance.ps1 -Scenario InstallerDefaults -InstallerScriptPath $installer -BinaryPath $installer
+          $downloadedText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Resolve-Path $installer).Path))
+          $null = [scriptblock]::Create($downloadedText)
       - name: Generate install script manifest
         shell: pwsh
         env:
