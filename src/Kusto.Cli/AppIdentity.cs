@@ -19,4 +19,9 @@ internal static class AppIdentity
         return extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".dll", StringComparison.OrdinalIgnoreCase);
     }
+
+    public static bool IsWindowsDataPayloadFile(string path)
+        => path.Equals("LICENSE", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
 }

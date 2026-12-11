@@ -47,6 +47,67 @@ function Assert-FileMissing
     }
 }
 
+function Assert-FailsWith
+{
+    param([string]$Message, [scriptblock]$Action)
+
+    try
+    {
+        & $Action
+    }
+    catch
+    {
+        if (-not $_.Exception.Message.Contains($Message)) { throw }
+        return
+    }
+    throw "Expected failure containing '$Message'."
+}
+
+function Test-ArchiveAttestationGate
+{
+    $Quality = 'Stable'
+    $Repository = 'example/kusto'
+    $includeBundle = $false
+    $acceptAttestation = $false
+
+    function Get-WindowsArchitecture { 'x64' }
+    function Get-ReleaseForQuality
+    {
+        $names = @('kusto-win-x64.zip', 'checksums.txt')
+        if ($includeBundle) { $names += 'attestations.jsonl' }
+        @{
+            name = 'Fixture'
+            tag_name = 'v1.0.0'
+            assets = @($names | ForEach-Object { @{ name = $_; url = $_ } })
+        }
+    }
+    function Invoke-GitHubAssetDownload { param($Uri, $OutFile) Set-Content -LiteralPath $OutFile -Value $Uri }
+    function Assert-WindowsArchiveIntegrity {}
+    function Assert-WindowsArchiveAttestation
+    {
+        param($ArchivePath, $BundlePath, $Repo, $Tag, $Architecture)
+        if ($Repo -ne 'example/kusto' -or $Tag -cne 'v1.0.0' -or $Architecture -ne 'x64' -or
+            (Get-Content -LiteralPath $ArchivePath) -ne 'kusto-win-x64.zip' -or
+            (Get-Content -LiteralPath $BundlePath) -ne 'attestations.jsonl')
+        {
+            throw 'Unexpected archive attestation inputs.'
+        }
+        if (-not $acceptAttestation) { throw 'Fixture attestation denied.' }
+    }
+    function Expand-WindowsReleaseArchive { throw 'Reached extraction.' }
+
+    Assert-FailsWith 'did not include attestations.jsonl' { Invoke-KustoCliInstall }
+    $includeBundle = $true
+    Assert-FailsWith 'Fixture attestation denied.' { Invoke-KustoCliInstall }
+    $acceptAttestation = $true
+    Assert-FailsWith 'Reached extraction.' { Invoke-KustoCliInstall }
+
+    $Quality = 'Dev'
+    $Force = $true
+    $includeBundle = $false
+    Assert-FailsWith 'Reached extraction.' { Invoke-KustoCliInstall }
+}
+
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("kusto-installer-contract-" + [guid]::NewGuid().ToString('N'))
 $firstPayload = Join-Path $root 'first'
 $secondPayload = Join-Path $root 'second'
@@ -59,7 +120,7 @@ try
         'libSkiaSharp.dll',
         'msalruntime.dll',
         'LICENSE',
-        'obsolete.dat'
+        'obsolete.json'
     )
     New-TestPayload -Directory $firstPayload -Files $firstFiles
     $firstManifest = @(Assert-PayloadManifestMatches -ExtractDirectory $firstPayload)
@@ -75,7 +136,7 @@ try
         -SourceDirectory $firstPayload `
         -InstallDirectory $installDirectory `
         -KnownPayloadFileNames $firstManifest
-    Assert-FileExists -Path (Join-Path $installDirectory 'obsolete.dat')
+    Assert-FileExists -Path (Join-Path $installDirectory 'obsolete.json')
 
     $secondFiles = @(
         'kusto.exe',
@@ -91,9 +152,56 @@ try
         -KnownPayloadFileNames $secondManifest
 
     Assert-FileMissing -Path (Join-Path $installDirectory 'libSkiaSharp.dll')
-    Assert-FileMissing -Path (Join-Path $installDirectory 'obsolete.dat')
+    Assert-FileMissing -Path (Join-Path $installDirectory 'obsolete.json')
     Assert-FileExists -Path (Join-Path $installDirectory 'future-sidecar.dll')
     Assert-FileExists -Path (Join-Path $installDirectory 'data\future-format.json')
+
+    foreach ($unexpected in @('kusto.cmd', 'unknown.dat'))
+    {
+        $invalidPayload = Join-Path $root $unexpected
+        New-TestPayload -Directory $invalidPayload -Files @('kusto.exe', $unexpected)
+        $invalidManifest = @(Assert-PayloadManifestMatches -ExtractDirectory $invalidPayload)
+        Assert-FailsWith "Unsupported Windows payload file '$unexpected'." {
+            $null = Get-WindowsExecutablePayloadFiles -PayloadFiles $invalidManifest
+        }
+    }
+
+    Test-ArchiveAttestationGate
+    & {
+        $ArchiveVerifierSnapshot = 'install-scripts-v2026.01.01.1.1'
+        $ArchiveVerifierHashes = @{ arm64 = '0' * 64 }
+        function Invoke-WebRequest
+        {
+            param($Uri, [switch]$UseBasicParsing, $OutFile)
+            if ($Uri -cne 'https://raw.githubusercontent.com/DamianEdwards/kusto-cli/refs/tags/install-scripts-v2026.01.01.1.1/kusto-archive-verifier-win-arm64.exe')
+            {
+                throw "Unexpected verifier URI '$Uri'."
+            }
+            Set-Content -LiteralPath $OutFile -Value 'not the pinned verifier'
+        }
+        Assert-FailsWith 'Archive verifier SHA256 mismatch' {
+            Assert-WindowsArchiveAttestation -ArchivePath (Join-Path $root 'archive.zip') `
+                -BundlePath (Join-Path $root 'attestations.jsonl') -Repo 'example/kusto' -Tag 'v1.0.0' -Architecture arm64
+        }
+
+        $verifierPath = Join-Path $root 'kusto-archive-verifier-win-arm64.exe'
+        $ArchiveVerifierHashes.arm64 = (Get-FileHash -LiteralPath $verifierPath -Algorithm SHA256).Hash
+        function Assert-WindowsBinaryTrust
+        {
+            param($BinaryPath, $ExpectedSubject, $ExpectedIssuerSha512Thumbprints, $ExpectedParentIssuerSha512Thumbprints)
+            if ($BinaryPath -ne $verifierPath -or $ExpectedSubject -ne $ExpectedSignerSubject -or
+                (Compare-Object $ExpectedIssuerSha512Thumbprints $ExpectedSignerIssuerSha512Thumbprints) -or
+                (Compare-Object $ExpectedParentIssuerSha512Thumbprints $ExpectedSignerParentIssuerSha512Thumbprints))
+            {
+                throw 'Unexpected archive verifier signing policy.'
+            }
+            throw 'Fixture verifier signature denied.'
+        }
+        Assert-FailsWith 'Fixture verifier signature denied.' {
+            Assert-WindowsArchiveAttestation -ArchivePath (Join-Path $root 'archive.zip') `
+                -BundlePath (Join-Path $root 'attestations.jsonl') -Repo 'example/kusto' -Tag 'v1.0.0' -Architecture arm64
+        }
+    }
 
     $completionProfile = Join-Path $root 'Microsoft.PowerShell_profile.ps1'
     $completionScript = Join-Path $root 'missing\kusto-completions.ps1'

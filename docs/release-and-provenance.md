@@ -14,10 +14,11 @@ The release system is built around these invariants:
 - CI builds official release candidates once. Promotion does not rebuild them.
 - The CI run, source commit, release tag, metadata, checksums, signatures, and
   attestations must all agree.
-- Official Windows payloads fail closed unless every executable file is
-  Authenticode signed and verified.
-- Official Linux and macOS archives are verified against a tag-bound Sigstore
-  attestation before extraction or execution.
+- Official Windows, Linux, and macOS archives are verified against a tag-bound
+  Sigstore attestation before extraction or execution.
+- Official Windows payloads additionally require Authenticode for every `.exe`
+  and `.dll`, allow only root `LICENSE`, `.md`, and `.json` as unsigned data,
+  and reject all other file types.
 - Install and self-update operations replace only manifest-managed files,
   preserve unrelated files, and retain a rollback copy until the new CLI passes
   its packaged chart diagnostic.
@@ -186,23 +187,32 @@ Each archive contains:
 the manifest itself. Packaging, installers, and self-update reject missing,
 undeclared, or unsafe paths. The manifest is intentionally forward-compatible:
 later releases may add or remove managed files without changing a hard-coded
-updater allowlist. Official Windows releases sign and verify every declared
-`.exe` and `.dll`.
+list of filenames. Official Windows releases must stay within the allowed
+file types and sign every declared `.exe` and `.dll`.
 
 ## Trust model
 
 ### Windows
+
+The installer and self-updater verify the ZIP's exact SHA-256 digest against
+the signed SLSA v1 statement for the selected repository and `release.yml`
+at the exact release tag. This runs before extraction. The standalone installer
+downloads a NativeAOT verifier for the current architecture (x64 or ARM64)
+from the immutable installer snapshot pinned in the signed script. It checks
+both the pinned SHA-256 and the verifier's Authenticode signer before running
+it. The helper is not selected by the product release and needs no .NET,
+Cosign, or GitHub CLI installation on the target machine.
 
 The PowerShell installer is the source of truth for:
 
 - the expected signer subject
 - allowed immediate issuer SHA512 thumbprints
 - allowed parent intermediate issuer SHA512 thumbprints
-- executable payload files that must be signed
 
 `scripts/Generate-VerifyProvenance.ps1` extracts the shared validation region
-from the installer and embeds it into Windows builds. This prevents the
-installer and self-update trust policy from drifting.
+from the installer and embeds it into Windows builds, so both paths enforce
+the same signer policy. The installer, updater, and release signing checks
+also enforce the Windows payload file-type policy.
 
 Verification requires a valid Authenticode signature, timestamp, certificate
 chain, signer subject, and allowed issuer. Root certificates are never accepted
@@ -282,25 +292,34 @@ Install scripts are published independently from CLI releases.
 
 1. Runs from `main` behind a `production` approval.
 2. Requires all Azure signing settings.
-3. Signs and verifies `install.ps1`.
-4. Stages `install.ps1`, `install.sh`, snapshot-local `.gitattributes`, and the
+3. Builds and Authenticode-signs the x64 and ARM64 NativeAOT verifiers, verifies
+   their signatures, and pins the signed binaries' hashes and the snapshot tag
+   in `install.ps1` before signing and verifying the script.
+4. Stages the scripts, verifiers, snapshot-local `.gitattributes`, and the
    attestation workflow.
 5. Generates `install-scripts.json` and `checksums.txt`.
-6. Fast-forwards the workflow-managed `install-scripts` branch.
-7. Creates an annotated `install-scripts-vYYYY.MM.DD.RUN.ATTEMPT` tag.
-8. Dispatches `attest-install-scripts.yml` on that tag.
+6. Pushes an annotated `install-scripts-vYYYY.MM.DD.RUN.ATTEMPT` candidate tag
+   based on the current `install-scripts` branch, without advancing the branch.
+7. Dispatches `attest-install-scripts.yml` on that tag.
 
 `.github/workflows/attest-install-scripts.yml` has a second `production`
 approval. It verifies:
 
-- the annotated tag belongs to the protected `install-scripts` history
+- the annotated tag directly follows the protected `install-scripts` branch
 - the recorded source commit belongs to `main`
-- script checksums
+- script and verifier checksums
 - the PowerShell Authenticode signature and signer
 
-It then attests both scripts and publishes an immutable, non-latest snapshot
-release containing the scripts, manifest, checksums, and
+It then attests both scripts and verifiers and publishes an immutable,
+non-latest snapshot release containing the scripts, verifiers, manifest, checksums, and
 `attestations.jsonl`.
+
+The public installer does not change until **Promote Tested Install Scripts**
+(`promote-install-scripts.yml`) runs on `main` for the exact tested tag and
+receives `production` approval. It verifies the tag, source commit, checksums,
+and the snapshot workflow's attestation for each installer and verifier, then
+fast-forwards the public branch without rebuilding or resigning anything.
+A candidate based on an older public branch must be restaged and retested.
 
 Latest installer URLs are:
 
@@ -397,10 +416,16 @@ older commit when that operation would introduce different workflow content.
 
 1. Manually run **Start Install Script Release** (`install-scripts.yml`) on
    `main`.
-2. Approve signing and branch/tag publication.
+2. Approve signing and candidate tag publication.
 3. Approve **Finalize Install Script Release** when it starts automatically for
    the generated snapshot tag.
-4. Verify the vanity and raw branch URLs return the same script bytes.
+4. On an isolated Windows install, verify the signed candidate installer with
+   `-Quality PreRelease -UpdatePath:$false`, then use two signed app pre-releases
+   to check both current stable to pre-release A and pre-release A to B.
+   Confirm bad provenance aborts without replacing the installed files.
+5. Dispatch **Promote Tested Install Scripts** with the exact tested snapshot
+   tag. Approve only after those checks pass. Verify the vanity and raw branch
+   URLs serve the promoted script bytes before publishing the stable CLI.
 
 If the automatic dispatch fails after the snapshot tag is pushed, run
 **Finalize Install Script Release** manually on that existing tag. Do not

@@ -729,7 +729,7 @@ kusto query "StormEvents | take 1" --cluster https://help.kusto.windows.net --da
 
 ## Installer scripts
 
-The repository publishes signed/attested installer snapshots from the protected `install-scripts` branch. The signed Windows script is also available at `https://kusto.damianedwards.dev/install.ps1`.
+The repository publishes signed and attested installer candidates as immutable snapshots. The protected `install-scripts` branch serves the promoted installer at `https://kusto.damianedwards.dev/install.ps1`.
 
 Example usage:
 
@@ -771,8 +771,8 @@ Installer behavior:
 - Selects the highest matching semantic version instead of relying on GitHub API order
 - Treats `Stable` as strictly stable; prereleases require explicit opt-in
 - Always verifies archive SHA256 and release metadata, including development builds
-- Requires Authenticode trust for `kusto.exe` and every native executable sidecar in official Windows releases
-- Requires tag-bound GitHub artifact attestations for official macOS/Linux archives
+- Requires tag-bound GitHub artifact attestations before extracting official archives on every platform
+- On Windows, also requires Authenticode for every `.exe` and `.dll`, and rejects payload files other than those binaries, root `LICENSE`, `.md`, and `.json`. The PowerShell installer downloads a hash-pinned verifier; no additional tools are needed.
 - Installs the complete payload transactionally and updates PATH plus shell completion setup
 
 ## Self-update and completions
@@ -788,7 +788,7 @@ kusto config --set include_prerelease_updates=true
 kusto completions script pwsh
 ```
 
-Stable installations consider stable updates by default. Official prerelease installations can advance to newer official prereleases or RTM, and development builds can advance to any newer channel. Set `KUSTO_DISABLE_SELF_UPDATES=1` to disable update checks. `KUSTO_UPDATE_REPOSITORY` overrides the GitHub repository; `KUSTO_UPDATE_SOURCE` points to a local release bundle for testing. A local Unix source requires explicit `--skip-provenance-checks`, but checksum and metadata verification still run.
+Stable installations consider stable updates by default. Official prerelease installations can advance to newer official prereleases or RTM, and development builds can advance to any newer channel. Set `KUSTO_DISABLE_SELF_UPDATES=1` to disable update checks. `KUSTO_UPDATE_REPOSITORY` overrides the GitHub repository; `KUSTO_UPDATE_SOURCE` points to a local release bundle for testing. Updating to an official build from a trusted local source requires explicit `--skip-provenance-checks`, but checksum and metadata verification still run.
 
 Normal commands launch a silent background update check at most once every six hours, without waiting for the network. When a newer version is known, a reminder with the version and update command is written to stderr after command output (yellow in interactive terminals); stdout remains unchanged for scripts. A newly discovered update may first be announced on the next command. Help, version, completions, internal diagnostics, and commands run through `dotnet` do not launch checks.
 
@@ -872,8 +872,9 @@ The release system is split into narrowly scoped workflows:
 - `bump-version.yml` moves the release state between `pre`, `rc`, and `rtm`.
 - **Start App Release** (`publish-release.yml`) is the normal manual entry point for an app release. It validates a successful `main` CI run, creates its annotated version tag, and dispatches finalization.
 - **Finalize App Release** (`release.yml`) runs automatically after **Start App Release**. It promotes the exact prebuilt bundle without rebuilding, requires production approval, signs every Windows executable payload, attests final archives, publishes generated release notes, and advances release state. Run it manually only to recover a failed dispatch after the release tag was created.
-- **Start Install Script Release** (`install-scripts.yml`) is the normal manual entry point for publishing the installers. It signs and snapshots both installers to the protected `install-scripts` branch.
+- **Start Install Script Release** (`install-scripts.yml`) signs the Windows installer and creates an immutable candidate tag without updating the public branch.
 - **Finalize Install Script Release** (`attest-install-scripts.yml`) runs automatically after **Start Install Script Release**. It attests the immutable installer snapshot and publishes its non-latest release. Run it manually only to recover a failed dispatch on the generated snapshot tag.
+- **Promote Tested Install Scripts** (`promote-install-scripts.yml`) verifies the tested snapshot and advances the protected `install-scripts` branch without rebuilding.
 - `releases-cleanup.yml` retains a configurable number of development and installer snapshots.
 
 Mutable version state lives in `version-state.json` on the workflow-managed `release-state` branch. Release-state writers share one concurrency group.
@@ -919,7 +920,7 @@ dotnet .\scripts\merge-release-bundle.cs -- --input-directory .\artifacts\local-
 
 ## NativeAOT prerequisites
 
-NativeAOT publishing needs platform-specific native toolchains in addition to the .NET SDK:
+Building from source requires the .NET 11 SDK. NativeAOT publishing also needs platform-specific native toolchains:
 
 - Windows: Visual Studio C++ tools / Desktop development with C++ (ARM64 publishing also needs ARM64 C++ tools)
 - Linux ARM64 cross-publish on Ubuntu: `clang`, `llvm`, `binutils-aarch64-linux-gnu`, `gcc-aarch64-linux-gnu`, and `zlib1g-dev:arm64`

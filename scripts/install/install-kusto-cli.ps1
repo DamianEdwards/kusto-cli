@@ -19,6 +19,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+$ArchiveVerifierSnapshot = '@ARCHIVE_VERIFIER_SNAPSHOT@'
+$ArchiveVerifierHashes = @{
+    x64   = '@ARCHIVE_VERIFIER_X64_SHA256@'
+    arm64 = '@ARCHIVE_VERIFIER_ARM64_SHA256@'
+}
+
 # Keep this single-sourced here; the release workflow reads these values from the installer script.
 $ExpectedSignerIssuerSha512Thumbprints = @(
     '1c93dcf4e032b19949a67722d0c25e683309fbcd36110da84129f45d8175b709ebc6ef3439596ece9eb8f2dae1967b856adc49ba74535244a8a5db5fb48fa7b9'
@@ -538,10 +544,54 @@ function Get-WindowsExecutablePayloadFiles
         $PayloadFiles |
             Where-Object {
                 $extension = [System.IO.Path]::GetExtension($_)
-                $extension -ieq '.exe' -or $extension -ieq '.dll'
+                if ($extension -ieq '.exe' -or $extension -ieq '.dll')
+                {
+                    return $true
+                }
+                if ($_ -ieq 'LICENSE' -or $extension -ieq '.md' -or $extension -ieq '.json')
+                {
+                    return $false
+                }
+                throw "Unsupported Windows payload file '$_'."
             } |
             Sort-Object -Unique
     )
+}
+
+function Assert-WindowsArchiveAttestation
+{
+    param(
+        [Parameter(Mandatory)][string]$ArchivePath,
+        [Parameter(Mandatory)][string]$BundlePath,
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Architecture
+    )
+
+    $expectedHash = $ArchiveVerifierHashes[$Architecture]
+    if ($ArchiveVerifierSnapshot -cnotmatch '\Ainstall-scripts-v[0-9.]+\z' -or
+        $expectedHash -notmatch '\A[0-9a-f]{64}\z')
+    {
+        throw 'Archive verifier metadata is missing. Use the published signed Windows installer.'
+    }
+
+    $verifierName = "kusto-archive-verifier-win-$Architecture.exe"
+    $verifierPath = Join-Path (Split-Path -Parent $ArchivePath) $verifierName
+    $verifierUri = "https://raw.githubusercontent.com/DamianEdwards/kusto-cli/refs/tags/$ArchiveVerifierSnapshot/$verifierName"
+    Invoke-WebRequest -Uri $verifierUri -UseBasicParsing -OutFile $verifierPath
+
+    $actualHash = (Get-FileHash -LiteralPath $verifierPath -Algorithm SHA256).Hash
+    if ($actualHash -ine $expectedHash)
+    {
+        throw "Archive verifier SHA256 mismatch for '$verifierName'. Use the published signed Windows installer."
+    }
+
+    $null = Assert-WindowsBinaryTrust -BinaryPath $verifierPath -ExpectedSubject $ExpectedSignerSubject -ExpectedIssuerSha512Thumbprints $ExpectedSignerIssuerSha512Thumbprints -ExpectedParentIssuerSha512Thumbprints $ExpectedSignerParentIssuerSha512Thumbprints
+    & $verifierPath $ArchivePath $BundlePath $Repo "refs/tags/$Tag"
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Archive attestation verification failed for '$([System.IO.Path]::GetFileName($ArchivePath))' from '$Repo' at tag '$Tag'."
+    }
 }
 
 #region SharedProvenanceFunctions
@@ -1497,7 +1547,7 @@ function Invoke-KustoCliInstall
 
     if ($Quality -eq 'Dev' -and -not $Force)
     {
-        $confirmation = Read-Host "Dev quality skips Authenticode provenance verification but still enforces checksums. Type YES to continue"
+        $confirmation = Read-Host "Dev quality skips archive attestation and Authenticode verification but still enforces checksums. Type YES to continue"
         if ($confirmation -cne 'YES')
         {
             throw 'Installation canceled by user.'
@@ -1545,17 +1595,30 @@ function Invoke-KustoCliInstall
             $null = Assert-WindowsArchiveIntegrity -ArchivePath $downloadPath -AssetName $assetName -ChecksumsPath $checksumsPath -ReleaseMetadataPath $releaseMetadataPath
         }
 
+        if ($Quality -ne 'Dev')
+        {
+            $bundleAsset = Get-ReleaseAsset -Release $release -AssetName 'attestations.jsonl'
+            if ($null -eq $bundleAsset)
+            {
+                throw "Release '$($release.tag_name)' did not include attestations.jsonl."
+            }
+            $bundlePath = Join-Path $tempRoot 'attestations.jsonl'
+            Invoke-GitHubAssetDownload -Uri (Get-ReleaseAssetDownloadUri -Asset $bundleAsset) -OutFile $bundlePath
+            Invoke-StatusStep -Message 'Verifying archive provenance' -Action {
+                Assert-WindowsArchiveAttestation -ArchivePath $downloadPath -BundlePath $bundlePath -Repo $Repository -Tag $release.tag_name -Architecture $architecture
+            }
+        }
+
         $extractedPayload = Expand-WindowsReleaseArchive -ArchivePath $downloadPath -DestinationPath $extractPath
         $downloadedBinaryPath = $extractedPayload.BinaryPath
         $extractDirectory = $extractedPayload.ExtractDirectory
 
         Assert-ExtractedPayloadComplete -ExtractDirectory $extractDirectory -RequiredFileNames @('kusto.exe', 'payload-manifest.json')
         $manifestPayloadFiles = @(Assert-PayloadManifestMatches -ExtractDirectory $extractDirectory)
-        $executablePayloadFiles = @(Get-WindowsExecutablePayloadFiles -PayloadFiles $manifestPayloadFiles)
-
         if ($Quality -ne 'Dev')
         {
             Invoke-StatusStep -Message 'Verifying asset provenance' -Action {
+                $executablePayloadFiles = @(Get-WindowsExecutablePayloadFiles -PayloadFiles $manifestPayloadFiles)
                 foreach ($payloadName in $executablePayloadFiles)
                 {
                     $payloadPath = Join-Path $extractDirectory $payloadName
@@ -1565,7 +1628,7 @@ function Invoke-KustoCliInstall
         }
         else
         {
-            Write-Host 'Checksums verified. Skipping Authenticode provenance verification for the unsigned development build.'
+            Write-Host 'Checksums verified. Skipping archive attestation and Authenticode verification for the unsigned development build.'
         }
 
         Invoke-StatusStep -Message 'Validating packaged runtime' -Action {

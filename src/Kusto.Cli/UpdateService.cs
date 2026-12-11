@@ -113,14 +113,12 @@ internal sealed class UpdateService(
                 expectedHash,
                 update.AvailableVersion);
 
-            if (!OperatingSystem.IsWindows()
-                && !update.IsDevBuild
-                && !skipProvenance)
+            if (!update.IsDevBuild && !skipProvenance)
             {
                 if (_releaseService.IsLocalSource)
                 {
                     throw new UserFacingException(
-                        $"Unix provenance verification requires a GitHub release source. Use --skip-provenance-checks only for a local source you trust.");
+                        "Archive provenance verification requires a GitHub release source. Use --skip-provenance-checks only for a local source you trust.");
                 }
 
                 await _releaseService.DownloadReleaseAssetAsync(
