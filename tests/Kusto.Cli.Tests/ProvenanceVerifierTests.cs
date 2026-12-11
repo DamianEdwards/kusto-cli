@@ -106,8 +106,9 @@ public sealed class ProvenanceVerifierTests
         [
             "kusto.exe",
             "libSkiaSharp.dll",
-            "native/msalruntime.dll",
+            "native/msalruntime.DLL",
             "LICENSE",
+            "THIRD-PARTY-NOTICES.MD",
             "data/settings.json"
         ]);
 
@@ -115,8 +116,38 @@ public sealed class ProvenanceVerifierTests
         [
             "kusto.exe",
             "libSkiaSharp.dll",
-            "native/msalruntime.dll"
+            "native/msalruntime.DLL"
         ], files);
+    }
+
+    [Theory]
+    [InlineData("kusto.cmd")]
+    [InlineData("data/unknown.dat")]
+    public void GetWindowsExecutablePayloadFileNames_RejectsUnsupportedFile(string path)
+    {
+        var error = Assert.Throws<UserFacingException>(() =>
+            ProvenanceVerifier.GetWindowsExecutablePayloadFileNames(["kusto.exe", path]));
+
+        Assert.Contains(path, error.Message);
+    }
+
+    [Theory]
+    [InlineData("https://slsa.dev/provenance/v1", true, true)]
+    [InlineData("https://slsa.dev/provenance/v1", false, false)]
+    [InlineData("https://example.com/other-predicate", true, false)]
+    public void HasMatchingSlsaSubject_RequiresArchiveDigestInSlsaProvenance(
+        string predicate, bool matchingSubject, bool expected)
+    {
+        var digest = new string('A', 64);
+        var subjectDigest = matchingSubject ? digest.ToLowerInvariant() : new string('b', 64);
+        var statement = $$$"""
+            {"_type":"https://in-toto.io/Statement/v1","predicateType":"{{{predicate}}}",
+             "subject":[{"digest":{"sha256":"{{{subjectDigest}}}"}}]}
+            """;
+        var payload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(statement));
+        var bundle = $$$"""{"dsseEnvelope":{"payload":"{{{payload}}}"}}""";
+
+        Assert.Equal(expected, ReleaseArchiveAttestation.HasMatchingSlsaSubject(bundle, digest));
     }
 
     private sealed class ProvenanceFixture : IDisposable

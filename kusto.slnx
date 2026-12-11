@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Kusto.ArchiveVerifier/Kusto.ArchiveVerifier.csproj" />
     <Project Path="src/Kusto.Cli/Kusto.Cli.csproj" />
   </Folder>
   <Folder Name="/tests/">

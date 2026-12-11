@@ -74,6 +74,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./scripts/Test-InstallerArchitecture.ps1
+      - name: Validate installer payload and provenance gates in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/Test-InstallerPayloadContract.ps1
       - name: Validate installer architecture in PowerShell 7
         if: runner.os == 'Windows'
         shell: pwsh
@@ -121,6 +125,9 @@ jobs:
         with:
           validate-native-aot: 'true'
           aot-runtime-identifier: ${{ matrix.rid }}
+      - name: Publish Windows x64 archive verifier
+        if: matrix.rid == 'win-x64'
+        run: dotnet publish ./src/Kusto.ArchiveVerifier/Kusto.ArchiveVerifier.csproj -c Release -r win-x64
 
   publish-windows-arm64:
     needs: [build]
@@ -135,6 +142,8 @@ jobs:
           version: 0.0.0-pr.${{ github.event.pull_request.number }}
           artifacts-directory: './artifacts/pr-win-arm64'
           artifact-name: native-pr-win-arm64
+      - name: Publish Windows ARM64 archive verifier
+        run: dotnet publish ./src/Kusto.ArchiveVerifier/Kusto.ArchiveVerifier.csproj -c Release -r win-arm64
 
   # Exercises the artifact download path CI uses to build release bundles.
   verify-artifacts:

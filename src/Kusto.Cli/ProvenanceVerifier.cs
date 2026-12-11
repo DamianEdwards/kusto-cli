@@ -2,19 +2,14 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
-using Sigstore;
 
 namespace Kusto.Cli;
 
 internal sealed class ProvenanceVerifier(ILogger<ProvenanceVerifier> logger)
 {
-    private const string GitHubActionsOidcIssuer = "https://token.actions.githubusercontent.com";
-    private const string TrustedReleaseWorkflowFile = "release.yml";
     private static readonly TimeSpan VerificationTimeout = TimeSpan.FromSeconds(60);
     private readonly ILogger<ProvenanceVerifier> _logger = logger;
-    private readonly SigstoreVerifier _sigstoreVerifier = new();
 
     public static string GetExpectedSha256(string checksumsPath, string assetName)
     {
@@ -113,10 +108,22 @@ internal sealed class ProvenanceVerifier(ILogger<ProvenanceVerifier> logger)
 
     internal static IReadOnlyList<string> GetWindowsExecutablePayloadFileNames(
         IEnumerable<string> payloadFiles)
-        => payloadFiles
-            .Where(AppIdentity.IsWindowsExecutablePayloadFile)
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+    {
+        var executables = new List<string>();
+        foreach (var file in payloadFiles)
+        {
+            if (AppIdentity.IsWindowsExecutablePayloadFile(file))
+            {
+                executables.Add(file);
+            }
+            else if (!AppIdentity.IsWindowsDataPayloadFile(file))
+            {
+                throw new UserFacingException($"Unsupported Windows payload file '{file}'.");
+            }
+        }
+
+        return executables.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
 
     public async Task VerifyArchiveAttestationAsync(
         string archivePath,
@@ -125,71 +132,19 @@ internal sealed class ProvenanceVerifier(ILogger<ProvenanceVerifier> logger)
         string bundlePath,
         CancellationToken cancellationToken)
     {
-        if (!TryParseRepository(repository, out var owner, out var repositoryName))
-        {
-            throw new UserFacingException(
-                $"Update repository '{repository}' must use owner/name format.");
-        }
-
-        if (!File.Exists(bundlePath))
-        {
-            throw new UserFacingException(
-                "The release does not contain its portable Sigstore attestation bundle.");
-        }
-
-        string[] bundleLines;
         try
         {
-            bundleLines = await File.ReadAllLinesAsync(bundlePath, cancellationToken);
+            await ReleaseArchiveAttestation.VerifyAsync(
+                archivePath, repository, sourceRef, bundlePath, cancellationToken);
         }
-        catch (IOException ex)
+        catch (InvalidDataException ex)
         {
-            throw new UserFacingException(
-                "The release Sigstore attestation bundle could not be read.",
-                ex);
+            throw new UserFacingException(ex.Message, ex);
         }
 
-        var policy = CreateGitHubActionsPolicy(
-            owner,
-            repositoryName,
-            TrustedReleaseWorkflowFile,
-            sourceRef);
-        var failures = new List<string>();
-
-        foreach (var bundleJson in bundleLines.Where(line => !string.IsNullOrWhiteSpace(line)))
-        {
-            try
-            {
-                var bundle = SigstoreBundle.Deserialize(bundleJson);
-                await using var artifactStream = File.OpenRead(archivePath);
-                var (success, result) =
-                    await _sigstoreVerifier.TryVerifyStreamAsync(artifactStream, bundle, policy);
-                if (success)
-                {
-                    _logger.LogInformation(
-                        "Verified GitHub provenance for {Archive} from {Workflow}@{Ref}",
-                        archivePath,
-                        TrustedReleaseWorkflowFile,
-                        sourceRef);
-                    return;
-                }
-
-                if (!string.IsNullOrWhiteSpace(result?.FailureReason))
-                {
-                    failures.Add(result.FailureReason);
-                }
-            }
-            catch (JsonException ex)
-            {
-                failures.Add(ex.Message);
-            }
-        }
-
-        var detail = failures.Count == 0
-            ? string.Empty
-            : $" Last verifier error: {failures[^1]}";
-        throw new UserFacingException(
-            $"GitHub provenance for '{Path.GetFileName(archivePath)}' did not match {repository}/.github/workflows/{TrustedReleaseWorkflowFile}@{sourceRef}.{detail}");
+        _logger.LogInformation(
+            "Verified GitHub provenance for {Archive} from {Workflow}@{Ref}",
+            archivePath, ReleaseArchiveAttestation.Workflow, sourceRef);
     }
 
     private async Task VerifyAuthenticodeAsync(
@@ -282,26 +237,6 @@ internal sealed class ProvenanceVerifier(ILogger<ProvenanceVerifier> logger)
             : stderr.Trim();
     }
 
-    private static VerificationPolicy CreateGitHubActionsPolicy(
-        string owner,
-        string repository,
-        string workflowFile,
-        string sourceRef)
-        => new()
-        {
-            CertificateIdentity = new CertificateIdentity
-            {
-                Issuer = GitHubActionsOidcIssuer,
-                SubjectAlternativeNamePattern =
-                    $"^https://github\\.com/{Regex.Escape(owner)}/{Regex.Escape(repository)}/\\.github/workflows/{Regex.Escape(workflowFile)}@{Regex.Escape(sourceRef)}$",
-                Extensions = new CertificateExtensionPolicy
-                {
-                    SourceRepositoryUri = $"https://github.com/{owner}/{repository}",
-                    SourceRepositoryRef = sourceRef
-                }
-            }
-        };
-
     private static string ReadEmbeddedVerificationScript()
     {
         var assembly = Assembly.GetExecutingAssembly();
@@ -317,20 +252,6 @@ internal sealed class ProvenanceVerifier(ILogger<ProvenanceVerifier> logger)
         using var stream = assembly.GetManifestResourceStream(resourceName)!;
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
-    }
-
-    private static bool TryParseRepository(
-        string repository,
-        out string owner,
-        out string name)
-    {
-        var parts = repository.Split(
-            '/',
-            2,
-            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        owner = parts.Length == 2 ? parts[0] : string.Empty;
-        name = parts.Length == 2 ? parts[1] : string.Empty;
-        return parts.Length == 2;
     }
 
     private static string GetWindowsPowerShellPath()

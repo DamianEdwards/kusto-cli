@@ -1,0 +1,57 @@
+name: Promote Tested Install Scripts
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: Exact installer snapshot tag verified against signed pre-releases
+        required: true
+        type: string
+
+concurrency:
+  group: install-scripts
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      attestations: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Verify the tested snapshot and advance the public installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SNAPSHOT" =~ ^install-scripts-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+\.[0-9]+$ ]]
+          ref="refs/tags/$SNAPSHOT"
+          test "$(git cat-file -t "$ref")" = tag
+          commit=$(git rev-parse "$ref^{commit}")
+          git fetch origin install-scripts
+          test "$(git rev-parse "$commit^")" = "$(git rev-parse origin/install-scripts)" ||
+            { echo "::error::The tested snapshot no longer directly follows the public installer branch."; exit 1; }
+
+          candidate="$RUNNER_TEMP/installer-candidate"
+          mkdir "$candidate"
+          git archive "$commit" | tar -xf - -C "$candidate"
+          cd "$candidate"
+          test "$(jq -r '.version' install-scripts.json)" = "$SNAPSHOT"
+          git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$(jq -r '.sourceCommit' install-scripts.json)" HEAD
+          sha256sum --check checksums.txt
+          gh release download "$SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern attestations.jsonl
+          for file in install.ps1 install.sh kusto-archive-verifier-win-{x64,arm64}.exe; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --bundle attestations.jsonl \
+              --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/attest-install-scripts.yml@$ref"
+          done
+
+          git -C "$GITHUB_WORKSPACE" push origin "$commit:refs/heads/install-scripts"

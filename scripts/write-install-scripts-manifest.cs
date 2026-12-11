@@ -25,7 +25,13 @@ command.SetAction(parseResult => ExecuteHandled(() =>
     var manifestVersion = parseResult.GetValue(manifestVersionOption)!;
     var sourceCommit = parseResult.GetValue(sourceCommitOption)!;
     var sourceRef = parseResult.GetValue(sourceRefOption)!;
-    var scriptNames = new[] { "install.ps1", "install.sh" };
+    var scriptNames = new[]
+    {
+        "install.ps1",
+        "install.sh",
+        "kusto-archive-verifier-win-x64.exe",
+        "kusto-archive-verifier-win-arm64.exe"
+    };
     var scripts = scriptNames.Select(name =>
     {
         var path = Path.Combine(directory, name);

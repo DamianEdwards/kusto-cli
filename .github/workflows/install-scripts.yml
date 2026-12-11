@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   publish-install-scripts:
-    runs-on: windows-2022
+    runs-on: windows-latest
     if: github.ref == 'refs/heads/main'
     environment: production
     permissions:
@@ -27,13 +27,17 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
       - name: Stage install scripts
+        id: snapshot
         shell: pwsh
         run: |
+          $version = "install-scripts-v$(Get-Date -Format 'yyyy.MM.dd').${{ github.run_number }}.${{ github.run_attempt }}"
+          "version=$version" >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory -Path './artifacts/install-script/.github/workflows' -Force | Out-Null
           @(
             '*.ps1 -text'
+            '*.exe -text'
             '*.sh text eol=lf'
             '*.json text eol=lf'
             '*.txt text eol=lf'
@@ -42,6 +46,16 @@ jobs:
           Copy-Item './scripts/install/install-kusto-cli.ps1' './artifacts/install-script/install.ps1' -Force
           Copy-Item './scripts/install/install-kusto-cli.sh' './artifacts/install-script/install.sh' -Force
           Copy-Item './.github/workflows/attest-install-scripts.yml' './artifacts/install-script/.github/workflows/attest-install-scripts.yml' -Force
+      - name: Build Windows archive verifiers
+        shell: pwsh
+        run: |
+          foreach ($arch in 'x64', 'arm64') {
+            $output = "./artifacts/archive-verifier/win-$arch"
+            dotnet publish ./src/Kusto.ArchiveVerifier/Kusto.ArchiveVerifier.csproj -c Release -r "win-$arch" -o $output
+            if ($LASTEXITCODE -ne 0) { throw "Failed to publish the $arch archive verifier." }
+            $binary = "./artifacts/install-script/kusto-archive-verifier-win-$arch.exe"
+            Copy-Item -LiteralPath "$output/kusto-archive-verifier.exe" -Destination $binary
+          }
       - name: Require signing configuration
         shell: pwsh
         env:
@@ -61,6 +75,42 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows archive verifiers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\artifacts\install-script
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify and pin signed archive verifiers
+        shell: pwsh
+        env:
+          SNAPSHOT_VERSION: ${{ steps.snapshot.outputs.version }}
+        run: |
+          $installer = './artifacts/install-script/install.ps1'
+          $scriptText = (Get-Content -LiteralPath $installer -Raw).Replace('@ARCHIVE_VERIFIER_SNAPSHOT@', $env:SNAPSHOT_VERSION)
+          foreach ($arch in 'x64', 'arm64') {
+            $binary = "./artifacts/install-script/kusto-archive-verifier-win-$arch.exe"
+            ./scripts/Test-InstallerProvenance.ps1 -Scenario InstallerDefaults -InstallerScriptPath $installer -BinaryPath $binary
+            $hash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+            $scriptText = $scriptText.Replace("@ARCHIVE_VERIFIER_$($arch.ToUpperInvariant())_SHA256@", $hash)
+          }
+          if ($scriptText -match '@ARCHIVE_VERIFIER_[A-Z0-9_]+@') { throw 'Installer archive verifier metadata was not stamped.' }
+          Set-Content -LiteralPath $installer -Value $scriptText -Encoding utf8BOM -NoNewline
       - name: Sign install.ps1
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
         with:
@@ -87,34 +137,29 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-InstallerProvenance.ps1 -Scenario InstallerDefaults -InstallerScriptPath './artifacts/install-script/install.ps1' -BinaryPath './artifacts/install-script/install.ps1'
       - name: Generate install script manifest
-        id: manifest
         shell: pwsh
+        env:
+          SNAPSHOT_VERSION: ${{ steps.snapshot.outputs.version }}
         run: |
-          $version = "install-scripts-v$(Get-Date -Format 'yyyy.MM.dd').${{ github.run_number }}.${{ github.run_attempt }}"
-          dotnet ./scripts/write-install-scripts-manifest.cs -- --directory './artifacts/install-script' --manifest-version $version --source-commit '${{ github.sha }}' --source-ref 'refs/heads/main'
+          dotnet ./scripts/write-install-scripts-manifest.cs -- --directory './artifacts/install-script' --manifest-version $env:SNAPSHOT_VERSION --source-commit '${{ github.sha }}' --source-ref 'refs/heads/main'
           if ($LASTEXITCODE -ne 0) { throw 'Failed to generate install script manifest.' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Publish install-scripts branch and immutable tag
+      - name: Publish immutable installer candidate tag
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          VERSION='${{ steps.manifest.outputs.version }}'
+          VERSION='${{ steps.snapshot.outputs.version }}'
           if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null 2>&1; then
             echo "::error::Tag ${VERSION} already exists."
             exit 1
           fi
-          BRANCH_COMMIT=$(bash ./scripts/publish-branch-content.sh install-scripts ./artifacts/install-script "Publish ${VERSION}")
-          git config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}"
-          git config user.email "${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
-          git tag -a "$VERSION" "$BRANCH_COMMIT" -m "Published install scripts snapshot ${VERSION}"
-          git push origin "$VERSION"
+          bash ./scripts/publish-branch-content.sh install-scripts ./artifacts/install-script "Publish ${VERSION}" "$VERSION"
 
           # A failed dispatch is recoverable by manually running the attestation
-          # workflow on VERSION; the signed branch and immutable tag remain intact.
+          # workflow on VERSION; the immutable tag remains intact.
           gh workflow run attest-install-scripts.yml --repo '${{ github.repository }}' --ref "$VERSION"
           echo "## Install Scripts Published" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Branch:** \`install-scripts\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Public installer branch:** unchanged" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Snapshot:** \`${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Source commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
