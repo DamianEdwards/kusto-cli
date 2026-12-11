@@ -1,4 +1,5 @@
 *.ps1 -text
+*.exe -text
 *.sh text eol=lf
 *.json text eol=lf
 *.txt text eol=lf
