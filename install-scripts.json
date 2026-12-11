@@ -1,16 +1,24 @@
 {
-  "version": "install-scripts-v2026.10.05.13.1",
-  "sourceCommit": "959ceffa924c6d2e19a0d64e290b8bb9fb68635f",
+  "version": "install-scripts-v2026.12.11.15.1",
+  "sourceCommit": "475bac3aa6800fd6432922f64466e0a0410d8afe",
   "sourceRef": "refs/heads/main",
-  "publishedAt": "2026-10-05T16:47:06.9749650\u002B00:00",
+  "publishedAt": "2026-12-11T02:29:11.1314945\u002B00:00",
   "scripts": [
     {
       "name": "install.ps1",
-      "sha256": "5bce865ca298388b28299fbbf1aedc1485479d39537e9bf4670d4724e77553f3"
+      "sha256": "b9e138aa685ea177853c0d12131c5ca08e329a4970b168a466cd262ba8b0fca6"
     },
     {
       "name": "install.sh",
       "sha256": "c00e6beb5c7d6e37e0f03da364e86adf51b1defe3f9f19ab6e5df7233b53351e"
+    },
+    {
+      "name": "kusto-archive-verifier-win-x64.exe",
+      "sha256": "0c9fef77d53a79110424fcccf5a2c4d8393b087d4875fc0ff32b229ad8424634"
+    },
+    {
+      "name": "kusto-archive-verifier-win-arm64.exe",
+      "sha256": "9b6f17bb8e0aa0c81e8a677f8c09237642974d3018f7d96cd0eb3c5aa5f75b9f"
     }
   ]
 }

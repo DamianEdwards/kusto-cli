@@ -18,7 +18,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout immutable snapshot tag
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
@@ -32,14 +32,16 @@ jobs:
             { echo "::error::Install script snapshot tag must be annotated."; exit 1; }
           test -f ./install.ps1
           test -f ./install.sh
+          test -f ./kusto-archive-verifier-win-x64.exe
+          test -f ./kusto-archive-verifier-win-arm64.exe
           test -f ./install-scripts.json
           test -f ./checksums.txt
           test "$(jq -r '.version' ./install-scripts.json)" = '${{ github.ref_name }}'
           sha256sum --check ./checksums.txt
           git fetch origin main install-scripts
           TAG_SHA=$(git rev-list -n 1 '${{ github.ref_name }}')
-          git merge-base --is-ancestor "$TAG_SHA" origin/install-scripts ||
-            { echo "::error::Snapshot tag is not from the protected install-scripts branch."; exit 1; }
+          test "$(git rev-parse "$TAG_SHA^")" = "$(git rev-parse origin/install-scripts)" ||
+            { echo "::error::Snapshot is not a direct successor of the public installer branch."; exit 1; }
           SOURCE_SHA=$(jq -r '.sourceCommit' ./install-scripts.json)
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main ||
             { echo "::error::Install scripts were not published from main."; exit 1; }
@@ -56,11 +58,13 @@ jobs:
           }
       - name: Attest published install scripts
         id: attest
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: |
             ./install.ps1
             ./install.sh
+            ./kusto-archive-verifier-win-x64.exe
+            ./kusto-archive-verifier-win-arm64.exe
       - name: Stage portable attestation bundle
         shell: bash
         run: cp '${{ steps.attest.outputs.bundle-path }}' ./attestations.jsonl
@@ -79,9 +83,11 @@ jobs:
             --repo '${{ github.repository }}' \
             --latest=false \
             --title "$TAG" \
-            --notes "Immutable signed install-script snapshot published from the install-scripts branch." \
+            --notes "Immutable signed installer candidate. The public installer branch is promoted separately." \
             ./install.ps1 \
             ./install.sh \
+            ./kusto-archive-verifier-win-x64.exe \
+            ./kusto-archive-verifier-win-arm64.exe \
             ./install-scripts.json \
             ./checksums.txt \
             ./attestations.jsonl
