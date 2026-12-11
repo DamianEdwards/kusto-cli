@@ -1,7 +1,7 @@
 {
   "base": "0.6.1",
-  "phase": "rtm",
-  "phaseNumber": 0,
-  "devNumber": 3,
+  "phase": "pre",
+  "phaseNumber": 1,
+  "devNumber": 0,
   "pending": "none"
 }
