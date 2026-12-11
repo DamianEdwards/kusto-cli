@@ -292,12 +292,26 @@ static BumpResult BumpVersion(VersionState state, string versionBump, string tar
             return new BumpResult(false, $"Unknown version bump type: {versionBump}.", null);
     }
 
-    if (newBase == state.Base && targetPhase == state.Phase)
+    var newState = new VersionState(newBase, targetPhase, targetPhase == "rtm" ? 0 : 1, 0, "none");
+    if (versionBump.Equals("none", StringComparison.OrdinalIgnoreCase))
+    {
+        var firstDevVersion = CalculateVersions(newState).DevVersion;
+        var prefix = firstDevVersion[..(firstDevVersion.LastIndexOf('.') + 1)];
+        var lastPublishedDevNumber = ReadPublishedVersions(releasesJson)
+            .Select(version => version.ToNormalizedString())
+            .Where(version => version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(version => int.TryParse(version.AsSpan(prefix.Length), out var number) ? number : 0)
+            .DefaultIfEmpty(0)
+            .Max();
+        newState = newState with { DevNumber = lastPublishedDevNumber };
+    }
+
+    if (newBase == state.Base && targetPhase == state.Phase
+        && (newState.PhaseNumber != state.PhaseNumber || newState.DevNumber <= state.DevNumber))
     {
         return new BumpResult(false, "No effective change was requested.", null);
     }
 
-    var newState = new VersionState(newBase, targetPhase, targetPhase == "rtm" ? 0 : 1, 0, "none");
     var proposedReleaseVersion = targetPhase == "rtm"
         ? newBase
         : $"{newBase}-{targetPhase}.1.rel";
@@ -323,19 +337,7 @@ static ValidationResult ValidateVersion(string version, string? releasesJson)
         return new ValidationResult(true, null);
     }
 
-    var releases = JsonSerializer.Deserialize<List<ReleaseInfo>>(releasesJson, new JsonSerializerOptions
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    }) ?? [];
-
-    var shippedVersions = releases
-        .Where(r => !r.IsDraft)
-        .Select(r => r.TagName.TrimStart('v'))
-        .Where(v => NuGetVersion.TryParse(v, out _))
-        .Select(NuGetVersion.Parse)
-        .ToList();
-
-    foreach (var shipped in shippedVersions)
+    foreach (var shipped in ReadPublishedVersions(releasesJson))
     {
         // Same-base Dev builds can sort after an official pre-release when changing phase.
         if (!IsDevVersion(proposedVersion)
@@ -357,6 +359,24 @@ static ValidationResult ValidateVersion(string version, string? releasesJson)
 static bool IsDevVersion(NuGetVersion version)
     => version.IsPrerelease
        && version.ReleaseLabels.Contains("dev", StringComparer.OrdinalIgnoreCase);
+
+static IEnumerable<NuGetVersion> ReadPublishedVersions(string? releasesJson)
+{
+    if (string.IsNullOrEmpty(releasesJson))
+    {
+        return [];
+    }
+
+    var releases = JsonSerializer.Deserialize<List<ReleaseInfo>>(releasesJson, new JsonSerializerOptions
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    }) ?? [];
+    return releases
+        .Where(release => !release.IsDraft)
+        .Select(release => release.TagName.TrimStart('v'))
+        .Where(version => NuGetVersion.TryParse(version, out _))
+        .Select(NuGetVersion.Parse);
+}
 
 static int PhaseOrder(string phase) => phase switch
 {
