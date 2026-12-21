@@ -75,7 +75,7 @@ internal sealed class AuthenticationRecordKey
     /// Key for a named login's record. The filename hashes only the login name, so re-signing in replaces the
     /// record; tenant, account, client, and authority are still validated against the record on save and reuse.
     /// </summary>
-    public static AuthenticationRecordKey ForLogin(string loginName, string tenantId, string account, string loginHost)
+    public static AuthenticationRecordKey ForLogin(string loginName, string tenantId, string account, string clientId, string loginHost)
     {
         var material = $"login\n{loginName.Trim().ToLowerInvariant()}";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
@@ -83,7 +83,7 @@ internal sealed class AuthenticationRecordKey
             string.Empty,
             tenantId.Trim().ToLowerInvariant(),
             account.Trim().ToLowerInvariant(),
-            LoginConstants.ClientId,
+            clientId.Trim().ToLowerInvariant(),
             string.Empty,
             loginHost.Trim().ToLowerInvariant(),
             $"{Convert.ToHexStringLower(hash)}.json");

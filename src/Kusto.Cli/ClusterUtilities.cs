@@ -135,7 +135,7 @@ public static class ClusterUtilities
     {
         var normalized = NormalizeClusterUrl(clusterUrl);
         var known = FindKnownCluster(config, normalized);
-        return new ResolvedCluster(known?.Name, normalized, LoginProfiles.GetEffectiveAuthentication(config, known));
+        return new ResolvedCluster(known?.Name, normalized, known?.Authentication);
     }
 
     private static ClusterAuthentication? NormalizeAuthentication(
@@ -195,7 +195,7 @@ public static class ClusterUtilities
             ?? throw new UserFacingException(
                 $"Cluster '{trimmed}' is not a saved cluster name, cluster URL, or host. Pass the full URL (for example --cluster https://help.kusto.windows.net), " +
                 "or save it with 'kusto cluster add <name> <url>'. Run 'kusto cluster list' to see saved clusters.");
-        return new ResolvedCluster(known?.Name, url, LoginProfiles.GetEffectiveAuthentication(config, known));
+        return new ResolvedCluster(known?.Name, url, known?.Authentication);
     }
 
     private static string? TryExpandClusterReference(KustoConfig config, string reference, out KnownCluster? known)
@@ -333,7 +333,8 @@ public static class ClusterUtilities
                     Name = login.Name.Trim(),
                     TenantId = string.IsNullOrWhiteSpace(login.TenantId) ? LoginConstants.OrganizationsTenant : login.TenantId.Trim(),
                     Account = string.IsNullOrWhiteSpace(login.Account) ? null : login.Account.Trim(),
-                    Cloud = string.IsNullOrWhiteSpace(login.Cloud) ? LoginClouds.Public : login.Cloud.Trim().ToLowerInvariant()
+                    Cloud = string.IsNullOrWhiteSpace(login.Cloud) ? LoginClouds.Public : login.Cloud.Trim().ToLowerInvariant(),
+                    ClientId = string.IsNullOrWhiteSpace(login.ClientId) ? null : login.ClientId.Trim()
                 })
                 .ToList();
             if (config.Logins.Count == 0)
@@ -342,7 +343,6 @@ public static class ClusterUtilities
             }
         }
 
-        config.DefaultLogin = string.IsNullOrWhiteSpace(config.DefaultLogin) ? null : config.DefaultLogin.Trim();
 
         var normalizedOverrides = new List<SchemaCacheOverride>();
         foreach (var current in config.SchemaCache.Overrides)

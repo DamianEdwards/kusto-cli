@@ -11,8 +11,8 @@ internal static class LoginTestSupport
     public const string Account = "user@contoso.com";
     public const string CacheName = "kusto-cli-test-logins";
 
-    public static AuthenticationRecord Record(string tenantId = HomeTenant, string username = Account) =>
-        WamTestSupport.CreateRecord(username: username, tenantId: tenantId, clientId: LoginConstants.ClientId);
+    public static AuthenticationRecord Record(string tenantId = HomeTenant, string username = Account, string clientId = LoginConstants.ClientId) =>
+        WamTestSupport.CreateRecord(username: username, tenantId: tenantId, clientId: clientId);
 
     public static KnownLogin Login(string name = "work", string tenantId = HomeTenant, string? account = Account, string cloud = LoginClouds.Public) =>
         new() { Name = name, TenantId = tenantId, Account = account, Cloud = cloud };
@@ -203,10 +203,9 @@ public sealed class LoginAuthenticatorTests
 
 public sealed class LoginConfigurationTests
 {
-    private static KustoConfig ConfigWithDefaultLogin() => new()
+    private static KustoConfig ConfigWithLogins() => new()
     {
         Logins = [LoginTestSupport.Login()],
-        DefaultLogin = "work",
         Clusters =
         [
             new KnownCluster { Name = "help", Url = "https://help.kusto.windows.net" },
@@ -227,20 +226,12 @@ public sealed class LoginConfigurationTests
     [Theory]
     [InlineData("help")]
     [InlineData("https://unsaved.westus.kusto.windows.net")]
-    public void ResolveCluster_WithoutOwnAuthentication_UsesDefaultLogin(string reference)
+    public void ResolveCluster_WithoutOwnAuthentication_UsesDefaultAuthentication(string reference)
     {
-        var resolved = new KustoConnectionResolver().ResolveCluster(ConfigWithDefaultLogin(), reference);
+        var resolved = new KustoConnectionResolver().ResolveCluster(ConfigWithLogins(), reference);
 
-        Assert.True(ClusterAuthenticationModes.IsLogin(resolved.Authentication));
-        Assert.Equal("work", resolved.Authentication.Login);
-    }
-
-    [Fact]
-    public void ResolveCluster_WamCluster_IgnoresDefaultLogin()
-    {
-        var resolved = new KustoConnectionResolver().ResolveCluster(ConfigWithDefaultLogin(), "cross-tenant");
-
-        Assert.True(ClusterAuthenticationModes.IsWam(resolved.Authentication));
+        Assert.False(ClusterAuthenticationModes.IsLogin(resolved.Authentication));
+        Assert.False(ClusterAuthenticationModes.IsWam(resolved.Authentication));
     }
 
     [Fact]
@@ -281,7 +272,8 @@ public sealed class LoginConfigurationTests
         try
         {
             var store = new FileConfigStore(Path.Combine(directory, "config.json"));
-            var config = ConfigWithDefaultLogin();
+            var config = ConfigWithLogins();
+            config.Logins![0].ClientId = "22222222-2222-2222-2222-222222222222";
             config.Clusters.Add(new KnownCluster
             {
                 Name = "guest",
@@ -295,7 +287,7 @@ public sealed class LoginConfigurationTests
             var login = Assert.Single(reloaded.Logins!);
             Assert.Equal(LoginTestSupport.HomeTenant, login.TenantId);
             Assert.Equal(LoginTestSupport.Account, login.Account);
-            Assert.Equal("work", reloaded.DefaultLogin);
+            Assert.Equal("22222222-2222-2222-2222-222222222222", login.ClientId);
             Assert.Equal("work", reloaded.Clusters.Single(cluster => cluster.Name == "guest").Authentication!.Login);
         }
         finally
@@ -317,5 +309,95 @@ public sealed class LoginConfigurationTests
     public void NormalizeTenant_RejectsInvalidValue()
     {
         Assert.Throws<UserFacingException>(() => LoginProfiles.NormalizeTenant("not a tenant"));
+    }
+}
+
+[Collection("Console")]
+public sealed class LoginClientIdTests
+{
+    private const string CustomClientId = "22222222-2222-2222-2222-222222222222";
+    private const string EnvClientId = "44444444-4444-4444-4444-444444444444";
+
+    private static async Task<T> WithEnvironmentAsync<T>(string? value, Func<Task<T>> action)
+    {
+        var previous = Environment.GetEnvironmentVariable(LoginConstants.ClientIdEnvironmentVariable);
+        Environment.SetEnvironmentVariable(LoginConstants.ClientIdEnvironmentVariable, value);
+        try
+        {
+            return await action();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LoginConstants.ClientIdEnvironmentVariable, previous);
+        }
+    }
+
+    private static (LoginAuthenticator Authenticator, FakeLoginCredentialFactory Factory) Create()
+    {
+        var factory = new FakeLoginCredentialFactory
+        {
+            OnAuthenticate = request => LoginTestSupport.Record(clientId: request.ClientId),
+            OnGetToken = request => LoginTestSupport.Token(request.TenantId)
+        };
+        return (new LoginAuthenticator(factory, new FakeAuthenticationRecordStore(), LoginTestSupport.CacheName, TextWriter.Null, NullLogger.Instance), factory);
+    }
+
+    [Fact]
+    public async Task LoginAsync_EnvironmentOverride_UsedWithoutSavingIt()
+    {
+        var (authenticator, factory) = Create();
+
+        var login = await WithEnvironmentAsync(EnvClientId, () =>
+            authenticator.LoginAsync(new KustoConfig(), "work", new LoginRequest(), default));
+
+        Assert.All(factory.Requests, request => Assert.Equal(EnvClientId, request.ClientId));
+        Assert.Null(login.ClientId);
+    }
+
+    [Fact]
+    public async Task LoginAsync_ClientIdOption_IsSavedAndWinsOverEnvironment()
+    {
+        var (authenticator, factory) = Create();
+
+        var login = await WithEnvironmentAsync(EnvClientId, () =>
+            authenticator.LoginAsync(new KustoConfig(), "work", new LoginRequest { ClientId = CustomClientId.ToUpperInvariant() }, default));
+
+        Assert.All(factory.Requests, request => Assert.Equal(CustomClientId, request.ClientId));
+        Assert.Equal(CustomClientId, login.ClientId);
+        Assert.Equal(CustomClientId, LoginProfiles.GetClientId(login));
+    }
+
+    [Fact]
+    public async Task LoginAsync_ClientIdDefault_ClearsSavedClientId()
+    {
+        var (authenticator, factory) = Create();
+        var existing = LoginTestSupport.Login();
+        existing.ClientId = CustomClientId;
+
+        var login = await WithEnvironmentAsync(null, () =>
+            authenticator.LoginAsync(new KustoConfig { Logins = [existing] }, "work", new LoginRequest { ClientId = "default" }, default));
+
+        Assert.Null(login.ClientId);
+        Assert.All(factory.Requests, request => Assert.Equal(LoginConstants.ClientId, request.ClientId));
+    }
+
+    [Fact]
+    public async Task LoginAsync_InvalidClientId_FailsBeforeSignIn()
+    {
+        var (authenticator, factory) = Create();
+
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            authenticator.LoginAsync(new KustoConfig(), "work", new LoginRequest { ClientId = "not-a-guid" }, default));
+
+        Assert.Empty(factory.Requests);
+    }
+
+    [Fact]
+    public async Task GetClientId_InvalidEnvironmentValue_Fails()
+    {
+        var exception = await WithEnvironmentAsync("not-a-guid", () =>
+            Task.FromResult(Assert.Throws<UserFacingException>(() => LoginProfiles.GetClientId(LoginTestSupport.Login()))));
+
+        Assert.Contains(LoginConstants.ClientIdEnvironmentVariable, exception.Message, StringComparison.Ordinal);
     }
 }

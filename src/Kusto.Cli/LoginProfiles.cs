@@ -12,6 +12,9 @@ public static class LoginConstants
     /// </summary>
     public const string ClientId = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 
+    /// <summary>Overrides the client ID for logins that don't save their own (<c>auth login --client-id</c>).</summary>
+    public const string ClientIdEnvironmentVariable = "KUSTO_LOGIN_CLIENT_ID";
+
     /// <summary>Tenant placeholder for a login whose tenant is resolved from the account's home tenant on first sign-in.</summary>
     public const string OrganizationsTenant = "organizations";
 }
@@ -71,19 +74,27 @@ internal static class LoginProfiles
             $"Login '{name}' is not defined. Create it with 'kusto auth login {name} --tenant <tenant>' or run 'kusto auth list'.");
 
     /// <summary>
-    /// The authentication a cluster resolves to: its saved descriptor, else the default login when one is set,
-    /// else default (Azure credential chain) authentication.
+    /// The public client ID a login signs in with: the login's saved client ID, else <c>KUSTO_LOGIN_CLIENT_ID</c>,
+    /// else Azure CLI's client ID.
     /// </summary>
-    public static ClusterAuthentication? GetEffectiveAuthentication(KustoConfig config, KnownCluster? known)
+    public static string GetClientId(KnownLogin login) =>
+        login.ClientId ?? GetClientIdOverride() ?? LoginConstants.ClientId;
+
+    /// <summary>The <c>KUSTO_LOGIN_CLIENT_ID</c> value, validated as a GUID, or <c>null</c> when unset.</summary>
+    public static string? GetClientIdOverride()
     {
-        if (known?.Authentication is not null)
+        var value = Environment.GetEnvironmentVariable(LoginConstants.ClientIdEnvironmentVariable);
+        return string.IsNullOrWhiteSpace(value) ? null : NormalizeClientId(value, LoginConstants.ClientIdEnvironmentVariable);
+    }
+
+    public static string NormalizeClientId(string clientId, string source)
+    {
+        if (!Guid.TryParse(clientId.Trim(), out var parsed))
         {
-            return known.Authentication;
+            throw new UserFacingException($"{source} must be an application (client) ID GUID. '{clientId}' is not valid.");
         }
 
-        return string.IsNullOrWhiteSpace(config.DefaultLogin)
-            ? null
-            : new ClusterAuthentication { Mode = ClusterAuthenticationModes.Login, Login = config.DefaultLogin.Trim() };
+        return parsed.ToString("D");
     }
 
     public static string ValidateName(string? name)

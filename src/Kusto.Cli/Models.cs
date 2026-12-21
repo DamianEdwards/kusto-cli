@@ -242,9 +242,6 @@ public sealed class KustoConfig
     /// <summary>Named sign-ins managed by <c>kusto auth</c>; null when none exist so existing config files stay unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<KnownLogin>? Logins { get; set; }
-    /// <summary>Login used by clusters that have no explicit authentication (including unsaved clusters).</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? DefaultLogin { get; set; }
 }
 
 /// <summary>
@@ -259,6 +256,9 @@ public sealed class KnownLogin
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Account { get; set; }
     public string Cloud { get; set; } = LoginClouds.Public;
+    /// <summary>Public client ID saved with <c>auth login --client-id</c>; null uses <c>KUSTO_LOGIN_CLIENT_ID</c> or Azure CLI's client ID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientId { get; set; }
 }
 
 public sealed class KnownCluster

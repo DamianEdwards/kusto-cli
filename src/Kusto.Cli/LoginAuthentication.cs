@@ -9,6 +9,7 @@ namespace Kusto.Cli;
 /// <summary>Non-secret parameters for building a login credential.</summary>
 internal sealed class LoginCredentialRequest
 {
+    public required string ClientId { get; init; }
     public required string TenantId { get; init; }
     public required Uri AuthorityHost { get; init; }
     public required string TokenCacheName { get; init; }
@@ -32,9 +33,9 @@ internal interface ILoginCredentialFactory
 }
 
 /// <summary>
-/// Builds Azure Identity credentials for the Azure CLI public client with a CLI-owned, OS-protected persistent
-/// token cache. Interactive sign-in uses the system browser (or device code); silent credentials reuse the stored
-/// <see cref="AuthenticationRecord"/> and never prompt.
+/// Builds Azure Identity public-client credentials (Azure CLI's client ID unless overridden) with a CLI-owned,
+/// OS-protected persistent token cache. Interactive sign-in uses the system browser (or device code); silent
+/// credentials reuse the stored <see cref="AuthenticationRecord"/> and never prompt.
 /// </summary>
 internal sealed class LoginCredentialFactory : ILoginCredentialFactory
 {
@@ -44,7 +45,7 @@ internal sealed class LoginCredentialFactory : ILoginCredentialFactory
         TokenCredential credential = request.UseDeviceCode && !request.Silent
             ? new DeviceCodeCredential(new DeviceCodeCredentialOptions
             {
-                ClientId = LoginConstants.ClientId,
+                ClientId = request.ClientId,
                 TenantId = request.TenantId,
                 AuthorityHost = request.AuthorityHost,
                 TokenCachePersistenceOptions = cache,
@@ -56,7 +57,7 @@ internal sealed class LoginCredentialFactory : ILoginCredentialFactory
             })
             : new InteractiveBrowserCredential(new InteractiveBrowserCredentialOptions
             {
-                ClientId = LoginConstants.ClientId,
+                ClientId = request.ClientId,
                 TenantId = request.TenantId,
                 AuthorityHost = request.AuthorityHost,
                 LoginHint = request.LoginHint,
@@ -85,9 +86,14 @@ internal sealed class LoginCredentialFactory : ILoginCredentialFactory
 
 internal sealed class LoginRequest
 {
+    /// <summary>Value of <c>--client-id</c> that resets a login to the default client ID.</summary>
+    public const string DefaultClientId = "default";
+
     public string? Tenant { get; init; }
     public string? Account { get; init; }
     public string? Cloud { get; init; }
+    /// <summary>Client ID GUID to save with the login, <see cref="DefaultClientId"/> to clear it, or null to keep it.</summary>
+    public string? ClientId { get; init; }
     public bool UseDeviceCode { get; init; }
 }
 
@@ -145,9 +151,17 @@ internal sealed class LoginAuthenticator(
         var cloud = LoginClouds.Normalize(request.Cloud ?? existing?.Cloud);
         var authorityHost = LoginClouds.GetAuthorityHost(cloud);
         var context = new TokenRequestContext([LoginClouds.GetKustoScope(cloud)]);
+        var savedClientId = request.ClientId switch
+        {
+            null => existing?.ClientId,
+            _ when string.Equals(request.ClientId.Trim(), LoginRequest.DefaultClientId, StringComparison.OrdinalIgnoreCase) => null,
+            _ => LoginProfiles.NormalizeClientId(request.ClientId, "'--client-id'")
+        };
+        var clientId = savedClientId ?? LoginProfiles.GetClientIdOverride() ?? LoginConstants.ClientId;
 
         var credential = credentialFactory.Create(new LoginCredentialRequest
         {
+            ClientId = clientId,
             TenantId = tenant,
             AuthorityHost = authorityHost,
             TokenCacheName = tokenCacheName,
@@ -173,14 +187,15 @@ internal sealed class LoginAuthenticator(
                 ex);
         }
 
-        var resolvedTenant = ValidateRecord(name, record, tenant, account, authorityHost);
+        var resolvedTenant = ValidateRecord(name, record, tenant, account, clientId, authorityHost);
         var resolvedAccount = record.Username.Trim();
         var login = new KnownLogin
         {
             Name = existing?.Name ?? name,
             TenantId = resolvedTenant,
             Account = resolvedAccount,
-            Cloud = cloud
+            Cloud = cloud,
+            ClientId = savedClientId
         };
 
         // Prove a fresh, silent credential can use the persisted sign-in, the same way queries will.
@@ -202,6 +217,7 @@ internal sealed class LoginAuthenticator(
             login.Name,
             login.TenantId,
             login.Account ?? string.Empty,
+            LoginProfiles.GetClientId(login),
             LoginClouds.GetAuthorityHost(login.Cloud).Host);
 
     private async Task GetTokenSilentlyAsync(
@@ -212,6 +228,7 @@ internal sealed class LoginAuthenticator(
     {
         var silent = credentialFactory.Create(new LoginCredentialRequest
         {
+            ClientId = LoginProfiles.GetClientId(login),
             TenantId = login.TenantId,
             AuthorityHost = LoginClouds.GetAuthorityHost(login.Cloud),
             TokenCacheName = tokenCacheName,
@@ -242,7 +259,7 @@ internal sealed class LoginAuthenticator(
         }
     }
 
-    private static string ValidateRecord(string name, AuthenticationRecord record, string tenant, string? account, Uri authorityHost)
+    private static string ValidateRecord(string name, AuthenticationRecord record, string tenant, string? account, string clientId, Uri authorityHost)
     {
         if (string.IsNullOrWhiteSpace(record.Username) || string.IsNullOrWhiteSpace(record.HomeAccountId))
         {
@@ -267,7 +284,7 @@ internal sealed class LoginAuthenticator(
                 $"Sign-in for login '{name}' returned tenant '{resolvedTenant}', not the requested tenant '{tenant}'.");
         }
 
-        if (!string.Equals(record.ClientId?.Trim(), LoginConstants.ClientId, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(record.ClientId?.Trim(), clientId, StringComparison.OrdinalIgnoreCase))
         {
             throw new UserFacingException($"Sign-in for login '{name}' returned an unexpected client ID.");
         }
@@ -345,6 +362,7 @@ internal sealed class LoginTokenProvider(
                 ?? throw LoginErrors.LoginRequired(login.Name);
             credential = credentialFactory.Create(new LoginCredentialRequest
             {
+                ClientId = LoginProfiles.GetClientId(login),
                 TenantId = login.TenantId,
                 AuthorityHost = authorityHost,
                 TokenCacheName = tokenCacheName,

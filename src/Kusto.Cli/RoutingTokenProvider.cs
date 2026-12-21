@@ -2,9 +2,9 @@ namespace Kusto.Cli;
 
 /// <summary>
 /// Routes token acquisition to the correct provider based on the resolved cluster's
-/// authentication mode. WAM-configured clusters go to the WAM provider, named-login clusters
-/// (including clusters using the default login) go to the login provider, and everything else
-/// uses the default (<c>DefaultAzureCredential</c>) provider. WAM and login providers never fall
+/// authentication mode. WAM-configured clusters go to the WAM provider, clusters bound to a named
+/// login go to the login provider, and everything else uses the default (<c>DefaultAzureCredential</c>)
+/// provider. WAM and login providers never fall
 /// back to the default provider: their failures propagate so the user gets an actionable sign-in
 /// error rather than a silent attempt with a different identity.
 /// </summary>

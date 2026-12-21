@@ -73,8 +73,7 @@ Authentication routing is based on the resolved cluster configuration:
 - WAM-configured clusters use the WAM token provider.
 - Clusters bound to a named login (`mode: login`) use the login token provider
   (see the README's "Named logins" section).
-- Clusters with no authentication descriptor, or with `mode: default`, use the
-  default login when one is set, else `DefaultAzureCredential`.
+- Clusters with no authentication descriptor, or with `mode: default`, use `DefaultAzureCredential`.
 - WAM failures never fall back to `DefaultAzureCredential` or another account.
 
 Query-time WAM authentication disables automatic interaction. A query never
