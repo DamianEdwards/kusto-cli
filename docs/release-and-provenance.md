@@ -279,6 +279,11 @@ Checksums and metadata are always required. `--skip-provenance-checks` exists
 for an explicitly trusted local test source; it does not disable checksum
 verification. `KUSTO_DISABLE_SELF_UPDATES=1` disables update checks.
 
+For GitHub requests, the updater uses `GITHUB_TOKEN` or `GH_TOKEN` when set.
+Otherwise it reuses your GitHub CLI login for requests to `api.github.com`
+if `gh` is on `PATH`. If no saved credential is available or GitHub rejects it
+as invalid, the updater checks anonymously, which has a lower API rate limit.
+
 Versions through `0.3.1` use the earlier fixed payload allowlist. If a later
 release adds runtime files, users of those versions must run the current
 installer once; subsequent updates use the manifest-driven contract.
