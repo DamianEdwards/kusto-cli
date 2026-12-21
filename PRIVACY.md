@@ -117,7 +117,8 @@ your Kusto profile. When a send is due, a command starts a hidden background `ku
 process, which doesn't delay the command. Only one sender runs at a time, it gives up after about 30
 seconds, and by default it runs at most once an hour.
 
-The queue holds at most 1,000 events. Events older than about two days are discarded unsent, and
+The queue holds at most 1,000 events. While it's full, new events aren't recorded; queued events
+aren't removed to make room. Events older than about two days are discarded unsent, and
 events are deleted after they're accepted by Application Insights. Delivery is best effort; events may
 be lost.
 
