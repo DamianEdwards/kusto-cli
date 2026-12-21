@@ -842,6 +842,26 @@ public sealed class KustoHttpServiceTests
 
         Assert.Contains("az login", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("az cloud set", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("kusto auth login <name>", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("kusto cluster add <cluster-name> https://help.kusto.windows.net --login <name>", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteQueryAsync_OnUnauthorizedForSavedDefaultCluster_SuggestsBindingANamedLogin()
+    {
+        var handler = new RecordingHandler(() => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        using var httpClient = new HttpClient(handler);
+        var service = new KustoHttpService(httpClient, new StaticTokenProvider("fake-token"), NullLogger<KustoHttpService>.Instance);
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            service.ExecuteQueryAsync(
+                new ResolvedCluster("help", "https://help.kusto.windows.net"),
+                "Samples",
+                "StormEvents | take 1",
+                includeStatistics: false,
+                CancellationToken.None));
+
+        Assert.Contains("kusto cluster set-login help <name>", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

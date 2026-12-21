@@ -21,8 +21,15 @@ public sealed class AzureTokenProvider : ITokenProvider
     {
         var cloud = KustoCloudEnvironmentResolver.ResolveForAuthentication(cluster.Url);
         var credential = _credentialFactory(cloud.AuthorityHost);
-        var token = await credential.GetTokenAsync(new TokenRequestContext([cloud.Scope]), cancellationToken);
-        return token.Token;
+        try
+        {
+            var token = await credential.GetTokenAsync(new TokenRequestContext([cloud.Scope]), cancellationToken);
+            return token.Token;
+        }
+        catch (AuthenticationFailedException ex) when (ex is not AuthenticationRequiredException)
+        {
+            throw new UserFacingException($"{ErrorMapper.Map(ex)} {DefaultAuthenticationGuidance.SuggestNamedLogin(cluster)}", ex);
+        }
     }
 
     private static TokenCredential CreateCredential(Uri authorityHost)

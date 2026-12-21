@@ -160,6 +160,19 @@ internal sealed class FakeAuthenticationRecordStore : IAuthenticationRecordStore
         var key = LastDeletedKey;
         return Task.FromResult(_records.Remove(key.FileName));
     }
+    public Task<bool> DeleteAsync(AuthenticationRecordKey key, CancellationToken cancellationToken)
+    {
+        DeleteCount++;
+        LastDeletedKey = key;
+        var removed = _records.Remove(key.FileName);
+        if (RecordToReturn is not null)
+        {
+            RecordToReturn = null;
+            removed = true;
+        }
+
+        return Task.FromResult(removed);
+    }
 }
 
 internal sealed class FakeBrokerCredentialFactory : IWamBrokerCredentialFactory

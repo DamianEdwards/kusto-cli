@@ -70,6 +70,24 @@ internal sealed class AuthenticationRecordKey
             loginHost.Trim().ToLowerInvariant(),
             fileName);
     }
+
+    /// <summary>
+    /// Key for a named login's record. The filename hashes only the login name, so re-signing in replaces the
+    /// record; tenant, account, client, and authority are still validated against the record on save and reuse.
+    /// </summary>
+    public static AuthenticationRecordKey ForLogin(string loginName, string tenantId, string account, string clientId, string loginHost)
+    {
+        var material = $"login\n{loginName.Trim().ToLowerInvariant()}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
+        return new AuthenticationRecordKey(
+            string.Empty,
+            tenantId.Trim().ToLowerInvariant(),
+            account.Trim().ToLowerInvariant(),
+            clientId.Trim().ToLowerInvariant(),
+            string.Empty,
+            loginHost.Trim().ToLowerInvariant(),
+            $"{Convert.ToHexStringLower(hash)}.json");
+    }
 }
 
 /// <summary>
@@ -86,6 +104,7 @@ internal interface IAuthenticationRecordStore
         string tenantId,
         string account,
         CancellationToken cancellationToken);
+    Task<bool> DeleteAsync(AuthenticationRecordKey key, CancellationToken cancellationToken);
 }
 
 internal sealed class AuthenticationRecordStore(string authDirectory, ILogger logger) : IAuthenticationRecordStore
@@ -165,6 +184,19 @@ internal sealed class AuthenticationRecordStore(string authDirectory, ILogger lo
         return Task.FromResult(true);
     }
 
+    public Task<bool> DeleteAsync(AuthenticationRecordKey key, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var recordPath = ResolveRecordPath(key);
+        if (!File.Exists(recordPath))
+        {
+            return Task.FromResult(false);
+        }
+
+        File.Delete(recordPath);
+        return Task.FromResult(true);
+    }
+
     private string ResolveRecordPath(AuthenticationRecordKey key)
     {
         var fullPath = Path.GetFullPath(Path.Combine(_authDirectory, key.FileName));
@@ -200,7 +232,7 @@ internal sealed class AuthenticationRecordStore(string authDirectory, ILogger lo
         }
 
         if (!string.IsNullOrWhiteSpace(record.Authority) &&
-            !string.Equals(record.Authority.Trim(), key.LoginHost, StringComparison.OrdinalIgnoreCase))
+            !LoginClouds.IsSameAuthorityHost(record.Authority, key.LoginHost))
         {
             reason = "authority mismatch";
             return false;

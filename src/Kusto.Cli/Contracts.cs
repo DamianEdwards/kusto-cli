@@ -226,6 +226,12 @@ public sealed class CliRuntime(
 
     internal HintEmitter? HintEmitter { get; init; }
 
+    /// <summary>Interactive sign-in for named logins (<c>kusto auth</c>).</summary>
+    internal ILoginAuthenticator? LoginAuthenticator { get; init; }
+
+    internal ILoginAuthenticator RequireLoginAuthenticator() =>
+        LoginAuthenticator ?? throw new InvalidOperationException("Login authentication isn't configured for this runtime.");
+
     private readonly IDisposable[] _additionalDisposables = additionalDisposables ?? [];
 
     public void Dispose()

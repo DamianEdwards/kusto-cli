@@ -501,7 +501,14 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
                 $"Verify the account has access to the cluster and database, then run 'kusto cluster login {clusterReference}' to re-authenticate.";
         }
 
-        return "Kusto rejected this request because your identity does not have access. Run 'az login' and verify access to the cluster and database. For sovereign clouds, make sure Azure CLI is set to the matching cloud with 'az cloud set'.";
+        if (ClusterAuthenticationModes.IsLogin(cluster.Authentication))
+        {
+            var login = cluster.Authentication.Login;
+            return $"Kusto rejected this request because the account for login '{login}' does not have access. " +
+                $"Verify that account has access to the cluster and database (run 'kusto auth list' to see the account and tenant), or bind the cluster to another login with 'kusto cluster set-login {cluster.Name ?? cluster.Url} <login>'.";
+        }
+
+        return $"{DefaultAuthenticationGuidance.AccessDenied} {DefaultAuthenticationGuidance.SuggestNamedLogin(cluster)}";
     }
 
     private static string? ExtractActionableDetail(string responseBody)

@@ -16,6 +16,7 @@ namespace Kusto.Cli;
 [JsonSerializable(typeof(Dictionary<string, string?>))]
 [JsonSerializable(typeof(KnownCluster))]
 [JsonSerializable(typeof(KnownDashboard))]
+[JsonSerializable(typeof(KnownLogin))]
 [JsonSerializable(typeof(ClusterAuthentication))]
 [JsonSerializable(typeof(KustoConfig))]
 [JsonSerializable(typeof(SchemaCacheConfig))]

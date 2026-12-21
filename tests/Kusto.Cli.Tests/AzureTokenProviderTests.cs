@@ -50,6 +50,19 @@ public sealed class AzureTokenProviderTests
     }
 
     [Fact]
+    public async Task GetTokenAsync_CredentialFailure_KeepsAzLoginGuidanceAndSuggestsNamedLogin()
+    {
+        var provider = new AzureTokenProvider(_ => new RecordingTokenCredential(_ => throw new CredentialUnavailableException("no credential")));
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() =>
+            provider.GetTokenAsync(new ResolvedCluster("help", "https://help.kusto.windows.net"), CancellationToken.None));
+
+        Assert.Contains("az login", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("kusto cluster set-login help <name>", exception.Message, StringComparison.Ordinal);
+        Assert.IsType<CredentialUnavailableException>(exception.InnerException);
+    }
+
+    [Fact]
     public void CreateDefaultCredentialOptions_PreservesNonBrokerCredentialChain()
     {
         var options = AzureTokenProvider.CreateDefaultCredentialOptions(AzureAuthorityHosts.AzurePublicCloud);

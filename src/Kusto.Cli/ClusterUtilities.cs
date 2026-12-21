@@ -158,6 +158,9 @@ public static class ClusterUtilities
                 Account = string.IsNullOrWhiteSpace(authentication.Account)
                     ? null
                     : authentication.Account.Trim(),
+                Login = string.IsNullOrWhiteSpace(authentication.Login)
+                    ? null
+                    : authentication.Login.Trim(),
                 ExtensionData = authentication.ExtensionData is null
                     ? null
                     : new Dictionary<string, JsonElement>(
@@ -169,7 +172,8 @@ public static class ClusterUtilities
         return ClusterAuthenticationParser.ParseForAdd(
             authentication.Mode,
             authentication.TenantId,
-            authentication.Account);
+            authentication.Account,
+            authentication.Login);
     }
 
     /// <summary>
@@ -319,6 +323,26 @@ public static class ClusterUtilities
                 current.Authentication,
                 validateAuthentication);
         }
+
+        if (config.Logins is not null)
+        {
+            config.Logins = config.Logins
+                .Where(login => !string.IsNullOrWhiteSpace(login.Name))
+                .Select(login => new KnownLogin
+                {
+                    Name = login.Name.Trim(),
+                    TenantId = string.IsNullOrWhiteSpace(login.TenantId) ? LoginConstants.OrganizationsTenant : login.TenantId.Trim(),
+                    Account = string.IsNullOrWhiteSpace(login.Account) ? null : login.Account.Trim(),
+                    Cloud = string.IsNullOrWhiteSpace(login.Cloud) ? LoginClouds.Public : login.Cloud.Trim().ToLowerInvariant(),
+                    ClientId = string.IsNullOrWhiteSpace(login.ClientId) ? null : login.ClientId.Trim()
+                })
+                .ToList();
+            if (config.Logins.Count == 0)
+            {
+                config.Logins = null;
+            }
+        }
+
 
         var normalizedOverrides = new List<SchemaCacheOverride>();
         foreach (var current in config.SchemaCache.Overrides)

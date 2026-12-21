@@ -239,6 +239,26 @@ public sealed class KustoConfig
     /// <summary>Saved ADX dashboards; null when none are saved so existing config files stay unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<KnownDashboard>? Dashboards { get; set; }
+    /// <summary>Named sign-ins managed by <c>kusto auth</c>; null when none exist so existing config files stay unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<KnownLogin>? Logins { get; set; }
+}
+
+/// <summary>
+/// A named sign-in managed by the CLI. Holds only non-secret account coordinates; tokens live in the
+/// OS-protected token cache and the sign-in record lives in the config directory's <c>auth/logins</c> folder.
+/// </summary>
+public sealed class KnownLogin
+{
+    public string Name { get; set; } = string.Empty;
+    /// <summary>Tenant GUID, or <c>organizations</c> until the first sign-in resolves the account's tenant.</summary>
+    public string TenantId { get; set; } = LoginConstants.OrganizationsTenant;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Account { get; set; }
+    public string Cloud { get; set; } = LoginClouds.Public;
+    /// <summary>Public client ID saved with <c>auth login --client-id</c>; null uses <c>KUSTO_LOGIN_CLIENT_ID</c> or Azure CLI's client ID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientId { get; set; }
 }
 
 public sealed class KnownCluster
@@ -272,6 +292,9 @@ public sealed class ClusterAuthentication
     public string? TenantId { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Account { get; set; }
+    /// <summary>Name of the <see cref="KnownLogin"/> used when <see cref="Mode"/> is <c>login</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Login { get; set; }
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
@@ -280,9 +303,13 @@ public static class ClusterAuthenticationModes
 {
     public const string Default = "default";
     public const string Wam = "wam";
+    public const string Login = "login";
 
     public static string GetDisplayName(ClusterAuthentication? authentication) =>
-        authentication?.Mode ?? Default;
+        IsLogin(authentication) ? $"{Login}:{authentication!.Login}" : authentication?.Mode ?? Default;
+
+    public static bool IsLogin(ClusterAuthentication? authentication) =>
+        authentication is not null && string.Equals(authentication.Mode, Login, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsDefault(ClusterAuthentication? authentication) =>
         authentication is null ||

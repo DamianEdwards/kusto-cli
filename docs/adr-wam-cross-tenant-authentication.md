@@ -71,8 +71,9 @@ kusto query "MyTable | take 5" `
 Authentication routing is based on the resolved cluster configuration:
 
 - WAM-configured clusters use the WAM token provider.
-- Clusters with no authentication descriptor, or with `mode: default`, use
-  `DefaultAzureCredential`.
+- Clusters bound to a named login (`mode: login`) use the login token provider
+  (see the README's "Named logins" section).
+- Clusters with no authentication descriptor, or with `mode: default`, use `DefaultAzureCredential`.
 - WAM failures never fall back to `DefaultAzureCredential` or another account.
 
 Query-time WAM authentication disables automatic interaction. A query never
