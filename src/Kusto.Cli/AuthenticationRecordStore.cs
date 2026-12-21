@@ -232,7 +232,7 @@ internal sealed class AuthenticationRecordStore(string authDirectory, ILogger lo
         }
 
         if (!string.IsNullOrWhiteSpace(record.Authority) &&
-            !string.Equals(record.Authority.Trim(), key.LoginHost, StringComparison.OrdinalIgnoreCase))
+            !LoginClouds.IsSameAuthorityHost(record.Authority, key.LoginHost))
         {
             reason = "authority mismatch";
             return false;

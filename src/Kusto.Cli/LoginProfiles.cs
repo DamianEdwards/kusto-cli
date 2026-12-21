@@ -45,6 +45,31 @@ public static class LoginClouds
         _ => AzureAuthorityHosts.AzurePublicCloud
     };
 
+    // Entra hosts that are aliases of one cloud (MSAL's instance-discovery metadata). Sign-in records carry MSAL's
+    // preferred host, which isn't always the configured authority host (for example login.partner.microsoftonline.cn
+    // for login.chinacloudapi.cn).
+    private static readonly string[][] AuthorityAliases =
+    [
+        ["login.microsoftonline.com", "login.windows.net", "login.microsoft.com", "sts.windows.net"],
+        ["login.microsoftonline.us", "login.usgovcloudapi.net"],
+        ["login.partner.microsoftonline.cn", "login.chinacloudapi.cn"]
+    ];
+
+    /// <summary>Whether two Entra authority hosts are the same host or aliases of the same cloud.</summary>
+    public static bool IsSameAuthorityHost(string host, string expectedHost)
+    {
+        host = host.Trim();
+        expectedHost = expectedHost.Trim();
+        if (string.Equals(host, expectedHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return AuthorityAliases.Any(aliases =>
+            aliases.Contains(host, StringComparer.OrdinalIgnoreCase) &&
+            aliases.Contains(expectedHost, StringComparer.OrdinalIgnoreCase));
+    }
+
     /// <summary>The Kusto scope requested at sign-in, before any specific cluster is contacted.</summary>
     public static string GetKustoScope(string cloud) => Normalize(cloud) switch
     {

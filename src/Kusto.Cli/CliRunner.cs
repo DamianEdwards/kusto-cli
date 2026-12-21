@@ -225,6 +225,7 @@ public static class CliRunner
         var loginAuthenticator = new LoginAuthenticator(
             loginCredentialFactory,
             loginRecordStore,
+            new LoginTokenCache(),
             loginTokenCacheName,
             stderrWriter ?? Console.Error,
             loggerFactory.CreateLogger<LoginAuthenticator>());

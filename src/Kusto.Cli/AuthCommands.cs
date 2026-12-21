@@ -70,7 +70,7 @@ internal static class AuthCommands
                 (runtime, ct) => LoginAsync(runtime, name, request, ct), cancellationToken);
         });
 
-        var logoutCommand = new Command("logout", "Sign out of a login. The login and its cluster bindings are kept.")
+        var logoutCommand = new Command("logout", "Sign out of a login and remove its cached tokens (unless another login uses the same account). The login and its cluster bindings are kept.")
         {
             nameArgument
         };
@@ -162,7 +162,7 @@ internal static class AuthCommands
     {
         var config = await runtime.ConfigStore.LoadAsync(cancellationToken);
         var login = LoginProfiles.Require(config, name);
-        var removed = await runtime.RequireLoginAuthenticator().LogoutAsync(login, cancellationToken);
+        var removed = await runtime.RequireLoginAuthenticator().LogoutAsync(config, login, cancellationToken);
         return new CliOutput
         {
             Message = removed
@@ -182,7 +182,7 @@ internal static class AuthCommands
                 $"Login '{login.Name}' is used by {string.Join(", ", bound)}. Bind them to another login with 'kusto cluster set-login <cluster> <login>' (or '--clear') first.");
         }
 
-        await runtime.RequireLoginAuthenticator().LogoutAsync(login, cancellationToken);
+        await runtime.RequireLoginAuthenticator().LogoutAsync(config, login, cancellationToken);
         config.Logins!.Remove(login);
         await runtime.ConfigStore.SaveAsync(config, cancellationToken);
         return new CliOutput { Message = $"Removed login '{login.Name}'." };

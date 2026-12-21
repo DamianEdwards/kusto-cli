@@ -11,8 +11,12 @@ internal static class LoginTestSupport
     public const string Account = "user@contoso.com";
     public const string CacheName = "kusto-cli-test-logins";
 
-    public static AuthenticationRecord Record(string tenantId = HomeTenant, string username = Account, string clientId = LoginConstants.ClientId) =>
-        WamTestSupport.CreateRecord(username: username, tenantId: tenantId, clientId: clientId);
+    public static AuthenticationRecord Record(
+        string tenantId = HomeTenant,
+        string username = Account,
+        string clientId = LoginConstants.ClientId,
+        string authority = "login.microsoftonline.com") =>
+        WamTestSupport.CreateRecord(username: username, tenantId: tenantId, clientId: clientId, authority: authority);
 
     public static KnownLogin Login(string name = "work", string tenantId = HomeTenant, string? account = Account, string cloud = LoginClouds.Public) =>
         new() { Name = name, TenantId = tenantId, Account = account, Cloud = cloud };
@@ -34,6 +38,17 @@ internal sealed class InMemoryConfigStore(KustoConfig config) : IConfigStore
     {
         Config = config;
         return Task.CompletedTask;
+    }
+}
+
+internal sealed class FakeLoginTokenCache : ILoginTokenCache
+{
+    public List<(string ClientId, Uri AuthorityHost, string Account)> Removed { get; } = [];
+
+    public Task<bool> RemoveAccountAsync(string tokenCacheName, string clientId, Uri authorityHost, string account, CancellationToken cancellationToken)
+    {
+        Removed.Add((clientId, authorityHost, account));
+        return Task.FromResult(true);
     }
 }
 
@@ -112,6 +127,18 @@ public sealed class LoginTokenProviderTests
     }
 
     [Fact]
+    public async Task GetTokenAsync_NetworkFailure_ReportsTransientErrorWithoutAskingToSignIn()
+    {
+        var (provider, factory, _) = Create(LoginTestSupport.Login(), LoginTestSupport.Record());
+        factory.OnGetToken = _ => throw new AuthenticationFailedException("refresh failed", new HttpRequestException("No such host is known."));
+
+        var exception = await Assert.ThrowsAsync<UserFacingException>(() => provider.GetTokenAsync(LoginTestSupport.Cluster(), default));
+
+        Assert.Contains("network", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("kusto auth login", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GetTokenAsync_TokenFromAnotherTenant_IsRejected()
     {
         var (provider, factory, _) = Create(LoginTestSupport.Login(), LoginTestSupport.Record());
@@ -144,8 +171,87 @@ public sealed class LoginTokenProviderTests
 
 public sealed class LoginAuthenticatorTests
 {
-    private static LoginAuthenticator Create(FakeLoginCredentialFactory factory, FakeAuthenticationRecordStore store) =>
-        new(factory, store, LoginTestSupport.CacheName, TextWriter.Null, NullLogger.Instance);
+    private static LoginAuthenticator Create(FakeLoginCredentialFactory factory, FakeAuthenticationRecordStore store, FakeLoginTokenCache? tokenCache = null) =>
+        new(factory, store, tokenCache ?? new FakeLoginTokenCache(), LoginTestSupport.CacheName, TextWriter.Null, NullLogger.Instance);
+
+    [Fact]
+    public async Task LoginAsync_ChinaCloud_AcceptsPreferredAuthorityAlias()
+    {
+        var factory = new FakeLoginCredentialFactory
+        {
+            OnAuthenticate = _ => LoginTestSupport.Record(authority: "login.partner.microsoftonline.cn"),
+            OnGetToken = request => LoginTestSupport.Token(request.TenantId)
+        };
+        var store = new FakeAuthenticationRecordStore();
+
+        var login = await Create(factory, store).LoginAsync(new KustoConfig(), "cn", new LoginRequest { Cloud = LoginClouds.China }, default);
+
+        Assert.Equal(LoginClouds.China, login.Cloud);
+        Assert.Equal(1, store.SaveCount);
+    }
+
+    [Fact]
+    public async Task LoginAsync_AuthorityFromAnotherCloud_IsRejected()
+    {
+        var factory = new FakeLoginCredentialFactory { OnAuthenticate = _ => LoginTestSupport.Record(authority: "login.microsoftonline.com") };
+        var store = new FakeAuthenticationRecordStore();
+
+        await Assert.ThrowsAsync<UserFacingException>(() =>
+            Create(factory, store).LoginAsync(new KustoConfig(), "cn", new LoginRequest { Cloud = LoginClouds.China }, default));
+
+        Assert.Equal(0, store.SaveCount);
+    }
+
+    [Fact]
+    public async Task LogoutAsync_RemovesAccountTokensAndRecord()
+    {
+        var tokenCache = new FakeLoginTokenCache();
+        var store = new FakeAuthenticationRecordStore { RecordToReturn = LoginTestSupport.Record() };
+        var login = LoginTestSupport.Login();
+
+        var signedOut = await Create(new FakeLoginCredentialFactory(), store, tokenCache)
+            .LogoutAsync(new KustoConfig { Logins = [login] }, login, default);
+
+        Assert.True(signedOut);
+        var removed = Assert.Single(tokenCache.Removed);
+        Assert.Equal(LoginTestSupport.Account, removed.Account);
+        Assert.Equal(LoginConstants.ClientId, removed.ClientId);
+        Assert.Equal(1, store.DeleteCount);
+    }
+
+    [Fact]
+    public async Task LogoutAsync_AccountSharedByAnotherLogin_KeepsTokens()
+    {
+        var tokenCache = new FakeLoginTokenCache();
+        var store = new FakeAuthenticationRecordStore { RecordToReturn = LoginTestSupport.Record() };
+        var login = LoginTestSupport.Login();
+        var guest = LoginTestSupport.Login("guest", LoginTestSupport.GuestTenant);
+
+        await Create(new FakeLoginCredentialFactory(), store, tokenCache)
+            .LogoutAsync(new KustoConfig { Logins = [login, guest] }, login, default);
+
+        Assert.Empty(tokenCache.Removed);
+        Assert.Equal(1, store.DeleteCount);
+    }
+
+    [Fact]
+    public async Task LoginAsync_AccountChanged_RemovesPreviousAccountTokens()
+    {
+        const string newAccount = "other@contoso.com";
+        var factory = new FakeLoginCredentialFactory
+        {
+            OnAuthenticate = _ => LoginTestSupport.Record(username: newAccount),
+            OnGetToken = request => LoginTestSupport.Token(request.TenantId)
+        };
+        var tokenCache = new FakeLoginTokenCache();
+        var config = new KustoConfig { Logins = [LoginTestSupport.Login()] };
+
+        await Create(factory, new FakeAuthenticationRecordStore(), tokenCache)
+            .LoginAsync(config, "work", new LoginRequest { Account = newAccount }, default);
+
+        var removed = Assert.Single(tokenCache.Removed);
+        Assert.Equal(LoginTestSupport.Account, removed.Account);
+    }
 
     [Fact]
     public async Task LoginAsync_HomeTenant_ResolvesTenantAndAccountAndVerifiesSilentReuse()
@@ -264,6 +370,39 @@ public sealed class LoginConfigurationTests
         Assert.Equal(0, defaultProvider.CallCount);
     }
 
+    [Theory]
+    [InlineData("login.partner.microsoftonline.cn", "login.chinacloudapi.cn", true)]
+    [InlineData("login.windows.net", "login.microsoftonline.com", true)]
+    [InlineData("login.usgovcloudapi.net", "login.microsoftonline.us", true)]
+    [InlineData("login.microsoftonline.com", "login.chinacloudapi.cn", false)]
+    [InlineData("login.microsoftonline.com", "login.microsoftonline.us", false)]
+    public void IsSameAuthorityHost_MatchesAliasesWithinOneCloudOnly(string host, string expected, bool same)
+    {
+        Assert.Equal(same, LoginClouds.IsSameAuthorityHost(host, expected));
+    }
+
+    [Fact]
+    public async Task AuthenticationRecordStore_ChinaLoginRecordWithPreferredAlias_RoundTrips()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "kusto-login-record-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new AuthenticationRecordStore(directory, NullLogger.Instance);
+            var key = AuthenticationRecordKey.ForLogin("cn", LoginTestSupport.HomeTenant, LoginTestSupport.Account, LoginConstants.ClientId, "login.chinacloudapi.cn");
+
+            await store.SaveAsync(key, LoginTestSupport.Record(authority: "login.partner.microsoftonline.cn"), default);
+
+            Assert.NotNull(await store.TryLoadAsync(key, default));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
     [Fact]
     public async Task FileConfigStore_RoundTripsLoginsAndLoginBoundClusters()
     {
@@ -339,7 +478,7 @@ public sealed class LoginClientIdTests
             OnAuthenticate = request => LoginTestSupport.Record(clientId: request.ClientId),
             OnGetToken = request => LoginTestSupport.Token(request.TenantId)
         };
-        return (new LoginAuthenticator(factory, new FakeAuthenticationRecordStore(), LoginTestSupport.CacheName, TextWriter.Null, NullLogger.Instance), factory);
+        return (new LoginAuthenticator(factory, new FakeAuthenticationRecordStore(), new FakeLoginTokenCache(), LoginTestSupport.CacheName, TextWriter.Null, NullLogger.Instance), factory);
     }
 
     [Fact]

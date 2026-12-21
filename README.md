@@ -76,7 +76,8 @@ Notes:
 - Sign-in uses Azure CLI's public client ID (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`), the same Microsoft first-party client `az login` and Azure Identity's interactive credentials use. It's preauthorized for Azure Data Explorer, so no app registration or admin consent is needed in each tenant. Tenant Conditional Access policies still apply. To use a different public client (for example your own app registration), set `KUSTO_LOGIN_CLIENT_ID` for all logins, or pass `--client-id <guid>` to `auth login` to save one for that login (`--client-id default` clears it). Changing a login's client ID requires signing in again.
 - `--tenant` accepts a tenant GUID, a tenant domain, or `organizations` (the default, which signs in to the account's home tenant). For guest access, use the resource tenant. The resolved tenant GUID and account are saved, and later sign-ins to the same login must use that account (pass `--account` to change it).
 - Logins are per cloud (`--cloud public|usgovernment|china`); a cluster in another cloud fails instead of sending a token there.
-- Query-time authentication is strictly silent. A missing or expired sign-in fails with `kusto auth login <name>` guidance and never falls back to another credential.
+- Query-time authentication is strictly silent. Access tokens are refreshed automatically from the cached sign-in; when the sign-in has expired or been revoked, the command fails with `kusto auth login <name>` guidance and never falls back to another credential. Network or temporary Entra ID failures are reported as such instead.
+- `auth logout` and `auth remove` delete the login's sign-in record and remove the account's tokens from the cache, unless another login signs in as the same account with the same client ID and cloud (for example a guest login in another tenant), since they share the account's refresh token. Changing a login's account, client ID, or cloud removes the previous account's tokens the same way.
 - Tokens are kept in an OS-protected token cache owned by `kusto` (DPAPI on Windows, Keychain on macOS, libsecret on Linux), separate from Azure CLI's. Config holds only the login name, tenant, account, cloud, and optional client ID; sign-in records live under the config directory's `auth/logins` folder.
 - `cluster login <cluster>` signs in to the cluster's login. `cluster logout` doesn't sign out a shared login; use `kusto auth logout <name>`.
 
@@ -493,7 +494,7 @@ For updates, start from an export of the **target** dashboard. Keep its original
 | `cluster logout <cluster>` | Remove the stored sign-in for a WAM-configured cluster; the cluster stays configured. | `cluster` (name or URL) | global options |
 | `auth list` | List named logins with account, tenant, cloud, sign-in state, and bound clusters. Alias: `ls`. | none | global options |
 | `auth login <name>` | Create or refresh a named login by signing in (browser or device code). | `name` | `--tenant`, `--account`, `--cloud`, `--client-id`, `--device-code`, global options |
-| `auth logout <name>` | Sign out of a login; the login and its cluster bindings are kept. | `name` | global options |
+| `auth logout <name>` | Sign out of a login and remove its cached tokens (kept while another login uses the same account); the login and its cluster bindings are kept. | `name` | global options |
 | `auth remove <name>` | Sign out of and delete a login that no cluster is bound to. Aliases: `rm`, `delete`. | `name` | global options |
 | `database list` | List databases in a cluster. | none | `--cluster`, `--filter`, `--take`, global options |
 | `database show <database>` | Show details for one database. | `database` | `--cluster`, global options |

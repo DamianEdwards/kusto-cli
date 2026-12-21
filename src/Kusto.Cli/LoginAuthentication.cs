@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Azure.Core;
 using Azure.Identity;
 using Microsoft.Extensions.Logging;
+using Microsoft.Identity.Client;
 using Microsoft.Identity.Client.Extensions.Msal;
 
 namespace Kusto.Cli;
@@ -101,7 +102,7 @@ internal interface ILoginAuthenticator
 {
     /// <summary>Signs in interactively and returns the login to save. Does not modify <paramref name="config"/>.</summary>
     Task<KnownLogin> LoginAsync(KustoConfig config, string name, LoginRequest request, CancellationToken cancellationToken);
-    Task<bool> LogoutAsync(KnownLogin login, CancellationToken cancellationToken);
+    Task<bool> LogoutAsync(KustoConfig config, KnownLogin login, CancellationToken cancellationToken);
     Task<bool> IsSignedInAsync(KnownLogin login, CancellationToken cancellationToken);
 }
 
@@ -126,11 +127,41 @@ internal static class LoginErrors
 
         return false;
     }
+
+    /// <summary>
+    /// Whether a failed silent token request was caused by the network or a temporary Entra ID outage rather than an
+    /// expired or revoked sign-in, so signing in again wouldn't help.
+    /// </summary>
+    public static bool IsTransientFailure(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            switch (current)
+            {
+                case MsalUiRequiredException:
+                    return false;
+                case MsalServiceException service when service.StatusCode is 429 or >= 500:
+                case MsalException msal when msal.IsRetryable ||
+                    msal.ErrorCode is MsalError.RequestTimeout or MsalError.ServiceNotAvailable:
+                case HttpRequestException:
+                case TimeoutException:
+                case System.Net.Sockets.SocketException:
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static UserFacingException TransientFailure(string loginName, Exception inner) =>
+        new($"Couldn't reach Microsoft Entra ID to refresh the sign-in for login '{loginName}': {LoginAuthenticator.FirstLine(inner.Message)} " +
+            "Check your network connection and try again.", inner);
 }
 
 internal sealed class LoginAuthenticator(
     ILoginCredentialFactory credentialFactory,
     IAuthenticationRecordStore recordStore,
+    ILoginTokenCache tokenCache,
     string tokenCacheName,
     TextWriter messageWriter,
     ILogger logger) : ILoginAuthenticator
@@ -201,11 +232,73 @@ internal sealed class LoginAuthenticator(
         // Prove a fresh, silent credential can use the persisted sign-in, the same way queries will.
         await GetTokenSilentlyAsync(login, record, context, cancellationToken);
         await recordStore.SaveAsync(CreateKey(login), record, cancellationToken);
+
+        if (existing is not null && !UsesSameCachedAccount(existing, login))
+        {
+            // The login moved to another account, client, or cloud; drop the old account's tokens if nothing uses them.
+            try
+            {
+                await RemoveCachedAccountIfUnusedAsync(config, existing, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Couldn't remove the previous account's tokens for login {Login}.", login.Name);
+            }
+        }
+
         return login;
     }
 
-    public Task<bool> LogoutAsync(KnownLogin login, CancellationToken cancellationToken) =>
-        recordStore.DeleteAsync(CreateKey(login), cancellationToken);
+    public async Task<bool> LogoutAsync(KustoConfig config, KnownLogin login, CancellationToken cancellationToken)
+    {
+        bool removedTokens;
+        try
+        {
+            removedTokens = await RemoveCachedAccountIfUnusedAsync(config, login, cancellationToken);
+        }
+        catch (Exception ex) when (LoginErrors.IsSecureStorageFailure(ex))
+        {
+            throw LoginErrors.SecureStorageUnavailable(ex);
+        }
+
+        var removedRecord = await recordStore.DeleteAsync(CreateKey(login), cancellationToken);
+        return removedRecord || removedTokens;
+    }
+
+    /// <summary>
+    /// Removes <paramref name="login"/>'s account from the token cache unless another login signs in as the same
+    /// account with the same client in the same cloud (for example a guest login in another tenant), since they share
+    /// the account's refresh token.
+    /// </summary>
+    private async Task<bool> RemoveCachedAccountIfUnusedAsync(KustoConfig config, KnownLogin login, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(login.Account))
+        {
+            return false;
+        }
+
+        var shared = config.Logins?.Any(other =>
+            !string.Equals(other.Name, login.Name, StringComparison.OrdinalIgnoreCase) &&
+            UsesSameCachedAccount(other, login)) == true;
+        if (shared)
+        {
+            logger.LogDebug("Keeping cached tokens for {Account}; another login uses the same account.", login.Account);
+            return false;
+        }
+
+        return await tokenCache.RemoveAccountAsync(
+            tokenCacheName,
+            LoginProfiles.GetClientId(login),
+            LoginClouds.GetAuthorityHost(login.Cloud),
+            login.Account,
+            cancellationToken);
+    }
+
+    private static bool UsesSameCachedAccount(KnownLogin first, KnownLogin second) =>
+        first.Account is not null &&
+        string.Equals(first.Account, second.Account, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(LoginClouds.Normalize(first.Cloud), LoginClouds.Normalize(second.Cloud), StringComparison.Ordinal) &&
+        string.Equals(LoginProfiles.GetClientId(first), LoginProfiles.GetClientId(second), StringComparison.OrdinalIgnoreCase);
 
     public async Task<bool> IsSignedInAsync(KnownLogin login, CancellationToken cancellationToken) =>
         login.Account is not null &&
@@ -290,7 +383,7 @@ internal sealed class LoginAuthenticator(
         }
 
         if (!string.IsNullOrWhiteSpace(record.Authority) &&
-            !string.Equals(record.Authority.Trim(), authorityHost.Host, StringComparison.OrdinalIgnoreCase))
+            !LoginClouds.IsSameAuthorityHost(record.Authority, authorityHost.Host))
         {
             throw new UserFacingException($"Sign-in for login '{name}' returned an unexpected sign-in authority.");
         }
@@ -388,6 +481,11 @@ internal sealed class LoginTokenProvider(
         catch (CredentialUnavailableException ex)
         {
             throw LoginErrors.LoginRequired(login.Name, ex);
+        }
+        catch (AuthenticationFailedException ex) when (LoginErrors.IsTransientFailure(ex))
+        {
+            logger.LogDebug(ex, "Silent token acquisition for login {Login} failed with a transient error.", login.Name);
+            throw LoginErrors.TransientFailure(login.Name, ex);
         }
         catch (AuthenticationFailedException ex)
         {
