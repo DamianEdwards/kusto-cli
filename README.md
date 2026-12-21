@@ -55,7 +55,7 @@ For sovereign clouds, set Azure CLI to the matching cloud before signing in (for
 
 ### Named logins (multiple accounts and tenants)
 
-`az login` keeps one active account, which gets in the way when clusters live in different Entra tenants or need different accounts. `kusto auth` signs in directly and keeps any number of named logins side by side. Logins are opt-in per cluster: a cluster bound to a login always uses it, so its queries never depend on which account Azure CLI has selected. Clusters without a login (including clusters passed by URL) keep using your Azure credentials (`DefaultAzureCredential`, for example `az login`).
+`az login` keeps one active account, which gets in the way when clusters live in different Entra tenants or need different accounts. `kusto auth` signs in directly and keeps any number of named logins side by side. Logins are opt-in per cluster: a cluster bound to a login always uses it, so its queries never depend on which account Azure CLI has selected. Clusters without a login (including clusters passed by URL) keep using your Azure credentials (`DefaultAzureCredential`, for example `az login`). When one of those clusters rejects your credentials, the error suggests the exact `kusto auth login` / `kusto cluster set-login` commands to give it its own account.
 
 ```powershell
 # Sign in once per account/tenant (opens a browser; --device-code for SSH/headless)
