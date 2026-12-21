@@ -88,6 +88,9 @@ internal sealed class TelemetryQueue(string directory, TimeProvider clock, ILogg
 {
     public const int MaxPendingEvents = 1000;
 
+    /// <summary>How many of the oldest queued events a full queue drops to make room for new ones.</summary>
+    public const int EvictionBatchSize = 100;
+
     /// <summary>Application Insights rejects events older than 48 hours, so older queued events are dropped.</summary>
     public static readonly TimeSpan MaxEventAge = TimeSpan.FromHours(47);
 
@@ -103,7 +106,8 @@ internal sealed class TelemetryQueue(string directory, TimeProvider clock, ILogg
     {
         try
         {
-            if (GetPendingFiles(MaxPendingEvents).Count >= MaxPendingEvents)
+            var pending = GetPendingFiles();
+            if (pending.Count >= MaxPendingEvents && !TryEvictOldest(pending))
             {
                 logger.LogDebug("The telemetry queue is full; the usage event was not recorded.");
                 return false;
@@ -120,6 +124,25 @@ internal sealed class TelemetryQueue(string directory, TimeProvider clock, ILogg
             logger.LogDebug(ex, "Could not queue the usage event.");
             return false;
         }
+    }
+
+    /// <summary>
+    /// Deletes the oldest pending events (file names start with the event's UTC timestamp) so the queue drops to
+    /// <see cref="EvictionBatchSize"/> below <see cref="MaxPendingEvents"/>. Returns true when there's room.
+    /// </summary>
+    private bool TryEvictOldest(IReadOnlyList<string> pending)
+    {
+        var evicted = 0;
+        foreach (var path in pending.Take(pending.Count - MaxPendingEvents + EvictionBatchSize))
+        {
+            if (TelemetryFiles.TryDelete(path, logger))
+            {
+                evicted++;
+            }
+        }
+
+        logger.LogDebug("The telemetry queue is full; dropped the {Count} oldest usage events.", evicted);
+        return pending.Count - evicted < MaxPendingEvents;
     }
 
     /// <summary>Pending event files, oldest first.</summary>

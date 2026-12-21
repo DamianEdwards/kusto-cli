@@ -137,15 +137,17 @@ internal static class TelemetryFiles
         }
     }
 
-    public static void TryDelete(string path, ILogger logger)
+    public static bool TryDelete(string path, ILogger logger)
     {
         try
         {
             File.Delete(path);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.LogDebug(ex, "Could not delete telemetry file {Path}.", path);
+            return false;
         }
     }
 

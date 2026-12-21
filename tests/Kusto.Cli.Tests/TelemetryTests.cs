@@ -283,7 +283,7 @@ public sealed class TelemetryStorageTests : IDisposable
     }
 
     [Fact]
-    public void Queue_SkipsWritesWhenFull()
+    public void Queue_DropsTheOldestBatchToMakeRoomWhenFull()
     {
         var queue = new TelemetryQueue(_directory.File("telemetry"), _clock, NullLogger.Instance);
         Directory.CreateDirectory(queue.PendingDirectory);
@@ -292,8 +292,13 @@ public sealed class TelemetryStorageTests : IDisposable
             File.WriteAllText(Path.Combine(queue.PendingDirectory, $"{i:D5}.json"), "{}");
         }
 
-        Assert.False(queue.TryEnqueue(TelemetryTestData.CreateEvent(_clock.Now)));
-        Assert.Equal(TelemetryQueue.MaxPendingEvents, queue.GetPendingFiles().Count);
+        var usageEvent = TelemetryTestData.CreateEvent(_clock.Now);
+        Assert.True(queue.TryEnqueue(usageEvent));
+
+        var names = queue.GetPendingFiles().Select(Path.GetFileName).ToList();
+        Assert.Equal(TelemetryQueue.MaxPendingEvents - TelemetryQueue.EvictionBatchSize + 1, names.Count);
+        Assert.Equal($"{TelemetryQueue.EvictionBatchSize:D5}.json", names[0]);
+        Assert.Contains(names, name => name!.Contains(usageEvent.EventId.ToString("N"), StringComparison.Ordinal));
     }
 
     private const string MicrosoftToken = "eyJhbGciOiJub25lIn0.eyJ0aWQiOiI3MmY5ODhiZi04NmYxLTQxYWYtOTFhYi0yZDdjZDAxMWRiNDcifQ.sig";

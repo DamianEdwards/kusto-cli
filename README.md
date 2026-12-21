@@ -784,7 +784,7 @@ $env:KUSTO_CLI_TELEMETRY_OPT_OUT = "1"   # or "true"; $env:DO_NOT_TRACK accepts 
 ```
 
 - The first tracked command in a Kusto profile prints a notice to stderr and records nothing. The notice isn't shown again once the `telemetry-id` file exists.
-- Commands never send usage data themselves. They write one small event file to `telemetry/pending/` in the Kusto profile directory, and when a send is due they start a hidden background `kusto _telemetry send --background` process without waiting for it. Only one sender runs at a time, it gives up after about 30 seconds, and by default sends happen at most once an hour. Queued events are kept until accepted, for about two days. The queue holds at most 1,000 events; while it's full, new events aren't recorded, and queued events are never evicted to make room.
+- Commands never send usage data themselves. They write one small event file to `telemetry/pending/` in the Kusto profile directory, and when a send is due they start a hidden background `kusto _telemetry send --background` process without waiting for it. Only one sender runs at a time, it gives up after about 30 seconds, and by default sends happen at most once an hour. Queued events are kept until accepted, for about two days. The queue holds at most 1,000 events; when it's full, the oldest 100 are dropped unsent to make room for new ones.
 - Help, `--version`, parse errors, `completions`, background update checks, and internal maintenance commands aren't tracked.
 - `kusto _telemetry status` shows whether usage telemetry is on, the tracking ID, the queue size, and the last send attempt. `kusto _telemetry send` sends queued events immediately. `KUSTO_CLI_TELEMETRY_SEND_INTERVAL_MINUTES` overrides the send interval, which is useful for testing.
 
