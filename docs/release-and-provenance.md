@@ -71,8 +71,15 @@ when dispatching `publish-release.yml`.
 - tests on Windows, Linux, and macOS
 - NativeAOT validation on Windows x64, Linux ARM64, and macOS ARM64
 
+macOS tests and NativeAOT validation share one runner. The existing macOS
+publish check reports the combined job's result without acquiring another Mac.
+Dependabot PRs whose changes are entirely under `.github/actions/` or
+`.github/workflows/` skip macOS validation; their Linux and Windows checks
+still run. If the changed files can't be determined, macOS validation runs.
+
 The default-branch ruleset requires these checks:
 
+- `actionlint`
 - `validate-scripts`
 - `build`
 - `test (ubuntu-latest)`
@@ -81,6 +88,7 @@ The default-branch ruleset requires these checks:
 - `publish-aot (windows-latest, win-x64)`
 - `publish-aot (ubuntu-22.04-arm, linux-arm64)`
 - `publish-aot (macos-latest, osx-arm64)`
+- `verify-artifacts`
 
 ### CI and promotable artifacts
 
@@ -98,6 +106,9 @@ It:
 5. Merges each set into a release bundle.
 6. Publishes a versioned public Dev release.
 7. Advances `release-state` only after both bundles succeed.
+
+After the tests pass, one macOS runner publishes both macOS architectures for
+both channels. Each channel still uploads separate artifacts for each RID.
 
 CI, `bump-version.yml`, and `release.yml` use the same `release-state`
 concurrency group with `queue: max`. This serializes every state writer without

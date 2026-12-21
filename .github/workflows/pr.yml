@@ -37,6 +37,8 @@ jobs:
 
   validate-scripts:
     runs-on: ubuntu-latest
+    outputs:
+      skip-macos: ${{ steps.macos.outputs.skip-macos }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,6 +46,28 @@ jobs:
           fetch-depth: 0
       - name: Validate scripts
         uses: ./.github/actions/validate-scripts
+      - name: Detect action-only Dependabot changes
+        id: macos
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed_files="$RUNNER_TEMP/macos-changed-files"
+          if ! git diff --name-only --no-renames -z "$PR_BASE_SHA...$PR_HEAD_SHA" -- > "$changed_files"; then
+            echo "::notice::Unable to determine changed files; running macOS validation."
+            exit 0
+          fi
+          [ -s "$changed_files" ] || exit 0
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              .github/actions/*|.github/workflows/*) ;;
+              *) exit 0 ;;
+            esac
+          done < "$changed_files"
+          echo 'skip-macos=true' >> "$GITHUB_OUTPUT"
 
   build:
     needs: [validate-scripts]
@@ -65,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -104,6 +128,67 @@ jobs:
           path: ./test-results/*.trx
           reporter: dotnet-trx
 
+  test-macos:
+    name: test (macos-latest)
+    needs: [validate-scripts, build]
+    if: needs.validate-scripts.outputs.skip-macos != 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build
+        id: build
+        uses: ./.github/actions/build
+      - name: Test
+        run: dotnet test kusto.slnx --configuration Release --no-build --nologo --tl:off --logger "trx;LogFileName=test-results-macos-latest.trx" --logger "html;LogFileName=test-results-macos-latest.html" --results-directory ./test-results
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-results-macos-latest
+          path: |
+            ./test-results/*.trx
+            ./test-results/*.html
+          retention-days: 30
+      # Fork PRs get a read-only token that can't create check runs.
+      - name: Publish test results
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525
+        with:
+          name: Test Results (macos-latest)
+          path: ./test-results/*.trx
+          reporter: dotnet-trx
+      - name: Validate macOS ARM64 NativeAOT publish
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet publish ./src/Kusto.Cli/Kusto.Cli.csproj --configuration Release --runtime osx-arm64 --self-contained true --nologo --tl:off -p:ContinuousIntegrationBuild=true
+
+  publish-aot-macos:
+    name: publish-aot (macos-latest, osx-arm64)
+    needs: [validate-scripts, test-macos]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check macOS validation result
+        shell: bash
+        env:
+          CLASSIFICATION_RESULT: ${{ needs.validate-scripts.result }}
+          SKIP_MACOS: ${{ needs.validate-scripts.outputs.skip-macos }}
+          MACOS_RESULT: ${{ needs.test-macos.result }}
+        run: |
+          if [[ "$MACOS_RESULT" == success ]]; then
+            exit 0
+          fi
+          if [[ "$MACOS_RESULT" == skipped && "$CLASSIFICATION_RESULT" == success && "$SKIP_MACOS" == true ]]; then
+            echo "::notice::macOS validation is not required for this action-only Dependabot PR."
+            exit 0
+          fi
+          echo "::error::macOS validation did not succeed ($MACOS_RESULT)."
+          exit 1
+
   publish-aot:
     needs: [build]
     strategy:
@@ -114,8 +199,6 @@ jobs:
             rid: win-x64
           - runner: ubuntu-22.04-arm
             rid: linux-arm64
-          - runner: macos-latest
-            rid: osx-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
