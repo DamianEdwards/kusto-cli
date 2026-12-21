@@ -1,5 +1,8 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -11,11 +14,15 @@ internal sealed class GitHubReleaseService
 {
     private static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan GitHubCliTimeout = TimeSpan.FromSeconds(5);
     private static readonly HttpClient SharedHttpClient = CreateHttpClient();
     private readonly HttpClient _httpClient;
     private readonly ILogger<GitHubReleaseService> _logger;
     private readonly string _repository;
     private readonly string? _localSource;
+    private readonly Func<CancellationToken, Task<string?>> _getGitHubCliTokenAsync;
+    private string? _gitHubCliToken;
+    private bool _resolvedGitHubCliToken;
 
     public GitHubReleaseService(ILogger<GitHubReleaseService> logger)
         : this(
@@ -31,12 +38,14 @@ internal sealed class GitHubReleaseService
         ILogger<GitHubReleaseService> logger,
         HttpClient httpClient,
         string repository,
-        string? localSource)
+        string? localSource,
+        Func<CancellationToken, Task<string?>>? getGitHubCliTokenAsync = null)
     {
         _logger = logger;
         _httpClient = httpClient;
         _repository = repository;
         _localSource = localSource;
+        _getGitHubCliTokenAsync = getGitHubCliTokenAsync ?? ReadGitHubCliTokenAsync;
     }
 
     public string Repository => _repository;
@@ -53,24 +62,15 @@ internal sealed class GitHubReleaseService
             return GetLocalRelease(currentVersion, allowPreRelease, stableOnly);
         }
 
-        using var request = CreateRequest(
-            HttpMethod.Get,
-            $"https://api.github.com/repos/{_repository}/releases?per_page=100");
         using var timeoutSource =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(ApiTimeout);
-        using var response = await SendAsync(
-            request,
+        using var response = await SendUpdateRequestAsync(
+            $"https://api.github.com/repos/{_repository}/releases?per_page=100",
+            "list releases",
             ApiTimeout,
             timeoutSource.Token,
             cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw await CreateApiExceptionAsync(
-                "list releases",
-                response,
-                timeoutSource.Token);
-        }
 
         await using var stream =
             await response.Content.ReadAsStreamAsync(timeoutSource.Token);
@@ -152,22 +152,15 @@ internal sealed class GitHubReleaseService
         }
 
         var downloadUrl = await GetReleaseAssetDownloadUrlAsync(tag, assetName, cancellationToken);
-        using var request = CreateRequest(HttpMethod.Get, downloadUrl);
         using var timeoutSource =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(DownloadTimeout);
-        using var response = await SendAsync(
-            request,
+        using var response = await SendUpdateRequestAsync(
+            downloadUrl,
+            $"download '{assetName}'",
             DownloadTimeout,
             timeoutSource.Token,
             cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw await CreateApiExceptionAsync(
-                $"download '{assetName}'",
-                response,
-                timeoutSource.Token);
-        }
 
         await using var source =
             await response.Content.ReadAsStreamAsync(timeoutSource.Token);
@@ -342,24 +335,15 @@ internal sealed class GitHubReleaseService
         string assetName,
         CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(
-            HttpMethod.Get,
-            $"https://api.github.com/repos/{_repository}/releases/tags/{Uri.EscapeDataString(tag)}");
         using var timeoutSource =
             CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(ApiTimeout);
-        using var response = await SendAsync(
-            request,
+        using var response = await SendUpdateRequestAsync(
+            $"https://api.github.com/repos/{_repository}/releases/tags/{Uri.EscapeDataString(tag)}",
+            $"read release '{tag}'",
             ApiTimeout,
             timeoutSource.Token,
             cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw await CreateApiExceptionAsync(
-                $"read release '{tag}'",
-                response,
-                timeoutSource.Token);
-        }
 
         await using var stream =
             await response.Content.ReadAsStreamAsync(timeoutSource.Token);
@@ -382,6 +366,39 @@ internal sealed class GitHubReleaseService
 
         throw new UserFacingException(
             $"Release '{tag}' does not contain the expected asset '{assetName}'.");
+    }
+
+    private async Task<HttpResponseMessage> SendUpdateRequestAsync(
+        string url,
+        string operation,
+        TimeSpan timeout,
+        CancellationToken timeoutToken,
+        CancellationToken callerToken)
+    {
+        callerToken.ThrowIfCancellationRequested();
+        var uri = new Uri(url);
+        var isGitHub = IsGitHubOrigin(uri);
+        var token = isGitHub ? GetEnvironmentToken() : null;
+        var useSavedLogin = isGitHub && uri.Host == "api.github.com" && token is null;
+        if (useSavedLogin)
+        {
+            token = await GetGitHubCliTokenAsync(callerToken);
+        }
+
+        using var request = CreateRequest(uri, token);
+        var response = await SendAsync(request, timeout, timeoutToken, callerToken);
+        if (useSavedLogin && response.StatusCode == HttpStatusCode.Unauthorized
+            && (response.RequestMessage ?? request).Headers.Authorization is not null)
+        {
+            response.Dispose();
+            _gitHubCliToken = null;
+            _logger.LogDebug("GitHub rejected the saved CLI credential; retrying the update request anonymously.");
+            using var retry = CreateRequest(uri, token: null);
+            response = await SendAsync(retry, timeout, timeoutToken, callerToken);
+            return EnsureSuccess(operation, retry, response);
+        }
+
+        return EnsureSuccess(operation, request, response);
     }
 
     private async Task<HttpResponseMessage> SendAsync(
@@ -410,16 +427,14 @@ internal sealed class GitHubReleaseService
         }
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    private static HttpRequestMessage CreateRequest(Uri uri, string? token)
     {
-        var request = new HttpRequestMessage(method, url);
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(
             new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         request.Headers.UserAgent.Add(
             new ProductInfoHeaderValue(AppIdentity.CommandName, VersionHelper.GetCurrentVersion() ?? "0.0.0"));
 
-        var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN")
-            ?? Environment.GetEnvironmentVariable("GH_TOKEN");
         if (!string.IsNullOrWhiteSpace(token))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -428,17 +443,167 @@ internal sealed class GitHubReleaseService
         return request;
     }
 
-    private static async Task<UserFacingException> CreateApiExceptionAsync(
-        string operation,
-        HttpResponseMessage response,
-        CancellationToken cancellationToken)
+    private static bool IsGitHubOrigin(Uri uri) =>
+        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.Host is "api.github.com" or "github.com";
+
+    private static string? GetEnvironmentToken()
     {
-        _ = await response.Content.ReadAsStringAsync(cancellationToken);
-        var rateLimitHint = response.StatusCode == System.Net.HttpStatusCode.Forbidden
-            ? " Set GITHUB_TOKEN or GH_TOKEN if the unauthenticated API rate limit was exceeded."
-            : string.Empty;
-        return new UserFacingException(
-            $"GitHub could not {operation}.{rateLimitHint}");
+        var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = Environment.GetEnvironmentVariable("GH_TOKEN");
+        }
+
+        return string.IsNullOrWhiteSpace(token) ? null : token;
+    }
+
+    private async Task<string?> GetGitHubCliTokenAsync(CancellationToken cancellationToken)
+    {
+        if (!_resolvedGitHubCliToken)
+        {
+            _gitHubCliToken = await _getGitHubCliTokenAsync(cancellationToken);
+            _resolvedGitHubCliToken = true;
+        }
+
+        return _gitHubCliToken;
+    }
+
+    private async Task<string?> ReadGitHubCliTokenAsync(CancellationToken cancellationToken)
+    {
+        var ghPath = FindGitHubCliOnPath();
+        if (ghPath is null)
+        {
+            _logger.LogDebug("GitHub CLI was not found on PATH; checking for updates anonymously.");
+            return null;
+        }
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = ghPath,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            ArgumentList = { "auth", "token", "--hostname", "github.com" }
+        };
+        startInfo.Environment["GH_PROMPT_DISABLED"] = "1";
+
+        try
+        {
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                _logger.LogDebug("GitHub CLI did not start; checking for updates anonymously.");
+                return null;
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(GitHubCliTimeout);
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+
+            try
+            {
+                await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token))
+                    .WaitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill();
+                    }
+                }
+                catch (InvalidOperationException) when (process.HasExited)
+                {
+                    // The process exited before it could be killed.
+                }
+                catch (Win32Exception ex)
+                {
+                    _logger.LogDebug("Could not stop GitHub CLI (error {ErrorCode}).", ex.NativeErrorCode);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                _logger.LogDebug("GitHub CLI credential lookup timed out; checking for updates anonymously.");
+                return null;
+            }
+
+            var token = (await stdout).Trim();
+            if (process.ExitCode == 0 && token.Length > 0 && !token.Any(char.IsWhiteSpace))
+            {
+                _logger.LogDebug("Using GitHub CLI credentials for the update.");
+                return token;
+            }
+
+            _logger.LogDebug("GitHub CLI did not return a credential; checking for updates anonymously.");
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException)
+        {
+            _logger.LogDebug("GitHub CLI credential lookup failed; checking for updates anonymously.");
+        }
+
+        return null;
+    }
+
+    private static string? FindGitHubCliOnPath()
+    {
+        // Resolve an absolute path so process startup can't implicitly search the working directory.
+        var executable = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var entry in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var directory = OperatingSystem.IsWindows() ? entry.Trim('"') : entry;
+            if (!Path.IsPathFullyQualified(directory))
+            {
+                continue;
+            }
+
+            var candidate = Path.Combine(directory, executable);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static HttpResponseMessage EnsureSuccess(
+        string operation,
+        HttpRequestMessage request,
+        HttpResponseMessage response)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return response;
+        }
+
+        using (response)
+        {
+            var actualRequest = response.RequestMessage ?? request;
+            var guidance = string.Empty;
+            if (actualRequest.RequestUri is { } uri && IsGitHubOrigin(uri))
+            {
+                var rateLimited = response.StatusCode == HttpStatusCode.TooManyRequests
+                    || (response.StatusCode == HttpStatusCode.Forbidden
+                        && response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining)
+                        && remaining.Contains("0"));
+                if (rateLimited)
+                {
+                    guidance = actualRequest.Headers.Authorization is null
+                        ? " The anonymous API rate limit was exceeded. Sign in with 'gh auth login --hostname github.com' or set GITHUB_TOKEN or GH_TOKEN."
+                        : " The GitHub API rate limit was exceeded. Wait and try again.";
+                }
+                else if (response.StatusCode == HttpStatusCode.Unauthorized && actualRequest.Headers.Authorization is not null)
+                {
+                    guidance = " GitHub rejected the configured credential. Check GITHUB_TOKEN or GH_TOKEN.";
+                }
+            }
+
+            throw new UserFacingException($"GitHub could not {operation}.{guidance}");
+        }
     }
 
     private static bool ReleaseHasAsset(JsonElement release, string assetName)
