@@ -775,7 +775,7 @@ kusto query "StormEvents | take 1" --cluster https://help.kusto.windows.net --da
 
 ### Usage telemetry
 
-Official builds send basic usage data to the maintainer's Azure Application Insights to help improve the CLI: the command name (never its arguments, queries, results, or cluster/database names), its outcome category, the CLI version and channel, the OS and architecture, a detected AI agent name, whether you appear to use a Microsoft corporate account, and random tracking and session IDs. Builds without an embedded connection string, including local and pull-request builds, never collect it.
+Official builds send basic usage data to the maintainer's Azure Application Insights to help improve the CLI: the command name (never its arguments, queries, results, or cluster/database names), its outcome category, the CLI version and channel, the OS and architecture, a detected AI agent name, whether you appear to use a Microsoft corporate account, and random tracking and session IDs. Builds without an embedded connection string, including local and pull-request builds, never collect it: they don't create a tracking ID or write anything to the telemetry queue.
 
 Usage telemetry is on by default. To opt out, set either environment variable (opting out also deletes queued usage data on the next command):
 

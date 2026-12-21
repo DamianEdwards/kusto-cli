@@ -54,7 +54,8 @@ The CLI doesn't send your queries, results, notes, configuration, or logs to the
 
 Official builds (the ones published by this repository's CI) collect basic usage data to help the
 maintainer understand adoption, platform coverage, and reliability. Builds without the maintainer's
-Application Insights connection string, including local and pull-request builds, never collect or send it.
+Application Insights connection string, including local and pull-request builds, never collect, store, or
+send it: they don't show the notice, create a tracking ID, or write anything to the telemetry queue.
 
 Usage telemetry is on by default. To turn it off, set either environment variable:
 
@@ -128,9 +129,9 @@ opt back in; delete it to remove the ID.
 
 Events are sent to Azure Application Insights in Microsoft Azure, operated for the maintainer. Azure
 receives ordinary network information such as your IP address; Application Insights uses it to derive
-an approximate location (such as country or region) and, by default, doesn't store the IP address
-itself. Data is retained according to the Application Insights resource's retention policy. Opting out
-doesn't delete data that was already received.
+an approximate location (city, region, and country) and, by default, doesn't store the IP address
+itself. Data is currently retained for 90 days. Opting out doesn't delete data that was already
+received.
 
 ## Developer telemetry (OpenTelemetry)
 

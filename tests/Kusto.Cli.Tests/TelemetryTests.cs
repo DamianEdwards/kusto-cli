@@ -476,6 +476,29 @@ public sealed class CliTelemetryTests : IDisposable
     }
 
     [Fact]
+    public void UnconfiguredBuild_WritesNothingEvenWhenTheProfileHasATrackingId()
+    {
+        // A profile shared with an official build already has an ID; an unconfigured build must still store nothing.
+        _storage.Ids.GetOrCreate();
+        var idBefore = File.ReadAllText(_storage.Ids.Path);
+        var unconfigured = TelemetrySettings.Create(_ => null, null, null);
+
+        var first = Create(unconfigured);
+        RunCommand(first);
+        RunCommand(Create(unconfigured));
+
+        Assert.False(first.IsTrackingArmed);
+        var inner = new NullTokenProvider();
+        Assert.Same(inner, first.WrapTokenProvider(inner));
+        Assert.Equal(idBefore, File.ReadAllText(_storage.Ids.Path));
+        Assert.False(Directory.Exists(_storage.Queue.PendingDirectory));
+        Assert.False(File.Exists(_storage.Session.Path));
+        Assert.False(File.Exists(_storage.Classifier.Path));
+        Assert.Empty(_stderr.ToString());
+        Assert.Empty(_launches);
+    }
+
+    [Fact]
     public void ClassifierIsOnlyWiredWhenTrackingIsArmed()
     {
         var inner = new NullTokenProvider();
