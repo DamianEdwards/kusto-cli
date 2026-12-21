@@ -69,11 +69,13 @@ internal sealed class DevTelemetry : IDisposable
 
     /// <summary>
     /// <c>service.name</c> defaults to <c>kusto-cli</c>; <c>OTEL_SERVICE_NAME</c> and <c>OTEL_RESOURCE_ATTRIBUTES</c>
-    /// override it because the environment detector is added last.
+    /// override it because the environment detector is added last. No <c>service.instance.id</c> is generated, so
+    /// every run reports as the same service instead of a new instance per process; set one through
+    /// <c>OTEL_RESOURCE_ATTRIBUTES</c> to tell sources apart.
     /// </summary>
     internal static ResourceBuilder CreateResource()
         => ResourceBuilder.CreateEmpty()
-            .AddService(ServiceName, serviceVersion: TelemetryEnvironment.AppVersion)
+            .AddService(ServiceName, serviceVersion: TelemetryEnvironment.AppVersion, autoGenerateServiceInstanceId: false)
             .AddTelemetrySdk()
             .AddEnvironmentVariableDetector();
 

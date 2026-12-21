@@ -925,6 +925,15 @@ public sealed class TelemetryWireTests : IDisposable
         Assert.Contains("kusto schema lookup", bodies, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void DevTelemetryResource_HasNoGeneratedInstanceIdSoRunsShareOneSource()
+    {
+        var attributes = DevTelemetry.CreateResource().Build().Attributes.ToDictionary(a => a.Key, a => a.Value);
+
+        Assert.Equal("synthetic-private-service", attributes["service.name"]);
+        Assert.DoesNotContain("service.instance.id", attributes.Keys);
+    }
+
     private static bool IsAbsentOrNull(JsonElement element, string name)
         => !element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null;
 
