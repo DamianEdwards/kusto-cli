@@ -39,6 +39,50 @@ public static class ErrorMapper
             _ => "The command failed unexpectedly. Check the log file for details."
         };
     }
+
+    /// <summary>
+    /// Maps a command failure to a fixed usage-telemetry outcome category from <see cref="CommandOutcomes"/>,
+    /// aligned with <see cref="Map"/>. Only exception types are inspected, never messages.
+    /// </summary>
+    public static string Categorize(Exception exception, bool cancellationRequested)
+    {
+        if (cancellationRequested && exception is OperationCanceledException)
+        {
+            return CommandOutcomes.Cancelled;
+        }
+
+        return exception switch
+        {
+            UserFacingException { InnerException: KustoServiceErrorException } => CommandOutcomes.ServiceError,
+            UserFacingException { InnerException: OperationCanceledException or TimeoutException } => CommandOutcomes.Timeout,
+            UserFacingException { InnerException: AuthenticationFailedException } => CommandOutcomes.AuthError,
+            UserFacingException { InnerException: HttpRequestException } => CommandOutcomes.NetworkError,
+            UserFacingException => CommandOutcomes.UserError,
+            AuthenticationFailedException => CommandOutcomes.AuthError,
+            HttpRequestException => CommandOutcomes.NetworkError,
+            TaskCanceledException or TimeoutException => CommandOutcomes.Timeout,
+            OperationCanceledException => CommandOutcomes.Cancelled,
+            _ => CommandOutcomes.UnexpectedError
+        };
+    }
+}
+
+/// <summary>The fixed outcome categories recorded in usage telemetry.</summary>
+public static class CommandOutcomes
+{
+    public const string Success = "success";
+    public const string UserError = "user_error";
+    public const string ServiceError = "service_error";
+    public const string AuthError = "auth_error";
+    public const string NetworkError = "network_error";
+    public const string Timeout = "timeout";
+    public const string Cancelled = "cancelled";
+    public const string UnexpectedError = "unexpected_error";
+
+    internal static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Success, UserError, ServiceError, AuthError, NetworkError, Timeout, Cancelled, UnexpectedError
+    };
 }
 
 /// <summary>

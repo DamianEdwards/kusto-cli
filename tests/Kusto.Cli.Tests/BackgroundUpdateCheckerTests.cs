@@ -35,8 +35,11 @@ public sealed class BackgroundUpdateCheckerTests
         Assert.Equal(["update", "--check", "--background"], info.ArgumentList);
         Assert.False(info.UseShellExecute);
         Assert.True(info.CreateNoWindow);
-        Assert.True(info.RedirectStandardInput);
-        Assert.True(info.RedirectStandardOutput);
-        Assert.True(info.RedirectStandardError);
+        Assert.True(info.StartDetached);
+        Assert.NotNull(info.InheritedHandles);
+        Assert.Empty(info.InheritedHandles);
+        Assert.False(info.RedirectStandardInput);
+        Assert.False(info.RedirectStandardOutput);
+        Assert.False(info.RedirectStandardError);
     }
 }

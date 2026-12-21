@@ -78,8 +78,11 @@ public static class CliRunner
             return 1;
         }
 
+        var telemetry = CliTelemetry.Current;
+        telemetry.BeginTrackedCommand();
         var runtime = runtimeFactory(logLevel);
         var updateChecker = checkForUpdates ? BackgroundUpdateChecker.Create(runtime.Logger) : null;
+        var outcome = CommandOutcomes.Success;
 
         try
         {
@@ -97,12 +100,14 @@ public static class CliRunner
         }
         catch (Exception ex)
         {
+            outcome = ErrorMapper.Categorize(ex, cancellationToken.IsCancellationRequested);
             runtime.Logger.LogError(ex, "Command execution failed.");
             ConsoleOutput.WriteError(ErrorMapper.Map(ex));
             return 1;
         }
         finally
         {
+            telemetry.CommandCompleted(runtime.LoggerFactory, outcome);
             var notice = updateChecker?.GetNotice();
             runtime.Dispose();
             if (notice is not null)
@@ -178,7 +183,9 @@ public static class CliRunner
         HintCollector? hints,
         Func<ILogger, HintEmitter>? hintEmitterFactory)
     {
-        var loggerFactory = LoggingFactoryBuilder.Create(requestedLogLevel, logFilePath, stderrWriter);
+        var telemetry = CliTelemetry.Current;
+        var loggerFactory = LoggingFactoryBuilder.Create(requestedLogLevel, logFilePath, stderrWriter, telemetry.ConfigureLogging);
+        telemetry.UseLogger(loggerFactory);
         var logger = loggerFactory.CreateLogger("kusto");
         var configStore = new FileConfigStore(configPath);
         var connectionResolver = new KustoConnectionResolver();
@@ -229,7 +236,7 @@ public static class CliRunner
             loginTokenCacheName,
             stderrWriter ?? Console.Error,
             loggerFactory.CreateLogger<LoginAuthenticator>());
-        var tokenProvider = new RoutingTokenProvider(defaultTokenProvider, wamTokenProvider, loginTokenProvider);
+        var tokenProvider = telemetry.WrapTokenProvider(new RoutingTokenProvider(defaultTokenProvider, wamTokenProvider, loginTokenProvider));
 
         var clusterAuthenticationService = new WamClusterAuthenticator(
             platform,

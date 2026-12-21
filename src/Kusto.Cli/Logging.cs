@@ -7,7 +7,15 @@ namespace Kusto.Cli;
 
 public static class LoggingFactoryBuilder
 {
-    public static ILoggerFactory Create(LogLevel? requestedLogLevel, string? logFilePath = null, TextWriter? stderrWriter = null)
+    /// <summary>
+    /// Creates the logger factory for a command. <paramref name="configure"/> lets telemetry add its providers
+    /// (OTLP logs, usage queue) without command code depending on them.
+    /// </summary>
+    public static ILoggerFactory Create(
+        LogLevel? requestedLogLevel,
+        string? logFilePath = null,
+        TextWriter? stderrWriter = null,
+        Action<ILoggingBuilder>? configure = null)
     {
         var effectiveLevel = requestedLogLevel ?? LogLevel.Information;
         var resolvedLogFilePath = logFilePath ?? GetDefaultLogFilePath();
@@ -28,12 +36,16 @@ public static class LoggingFactoryBuilder
                         options.LogToStandardErrorThreshold = LogLevel.Trace;
                     });
                     builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ConsoleFormatter, KustoConsoleFormatter>());
+                    builder.AddFilter<ConsoleLoggerProvider>(UsageEvents.CategoryName, LogLevel.None);
                 }
                 else
                 {
                     builder.AddProvider(new StderrLoggerProvider(effectiveLevel, resolvedStderr, useAnsi: false));
+                    builder.AddFilter<StderrLoggerProvider>(UsageEvents.CategoryName, LogLevel.None);
                 }
             }
+
+            configure?.Invoke(builder);
         });
     }
 

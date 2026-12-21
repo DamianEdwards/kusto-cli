@@ -50,6 +50,12 @@ internal static class AppPaths
     public static string GetHintStatePath()
         => Path.Combine(GetAppHomeDirectory(), "hint-state.json");
 
+    public static string GetTelemetryIdPath()
+        => Path.Combine(GetAppHomeDirectory(), "telemetry-id");
+
+    public static string GetTelemetryDirectory()
+        => Path.Combine(GetAppHomeDirectory(), "telemetry");
+
     private static string ExpandUserProfile(string path)
     {
         if (!path.StartsWith('~'))

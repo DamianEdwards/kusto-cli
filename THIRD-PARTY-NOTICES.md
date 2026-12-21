@@ -52,6 +52,20 @@ above.
 The `libsodium.dll`, `libsodium.so`, and `libsodium.dylib` native sidecars are
 included for local Sigstore verification and are covered by the ISC license.
 
+## Telemetry stack
+
+| Package | Version | License | Source |
+|---|---|---|---|
+| `OpenTelemetry` | 1.21.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet |
+| `OpenTelemetry.Api` | 1.21.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet |
+| `OpenTelemetry.Api.ProviderBuilderExtensions` | 1.21.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet |
+| `OpenTelemetry.Exporter.OpenTelemetryProtocol` | 1.21.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet |
+| `OpenTelemetry.Extensions.Hosting` | 1.18.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet |
+| `OpenTelemetry.PersistentStorage.Abstractions` | 1.1.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet-contrib |
+| `OpenTelemetry.PersistentStorage.FileSystem` | 1.1.x | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-dotnet-contrib |
+| `Azure.Monitor.OpenTelemetry.Exporter` | 1.10.x | MIT | https://github.com/Azure/azure-sdk-for-net |
+| `Azure.Core` | 1.x | MIT | https://github.com/Azure/azure-sdk-for-net |
+
 ## License summary
 
 The bundled dependencies above use MIT, Apache-2.0, or ISC licenses. The MIT

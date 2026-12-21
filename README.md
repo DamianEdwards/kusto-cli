@@ -39,6 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Short hints on stderr that point to relevant saved notes and suggest saving useful facts, with wording for AI agents when one is detected (turn off with `KUSTO_HINTS=off`)
 - Optional offline table data with TTL-based schema revalidation and import/export support
 - Configurable log verbosity with structured console/file logging
+- OpenTelemetry traces, metrics, and logs for diagnostics when standard `OTEL_EXPORTER_OTLP_*` variables are set, and basic usage telemetry in official builds (opt out with `KUSTO_CLI_TELEMETRY_OPT_OUT=1`; see [Telemetry](#telemetry))
 - Signed and attested installers plus checksum/provenance-verifying self-update
 - Generated completion scripts for bash, zsh, fish, and PowerShell
 - GitHub Actions workflows for PR validation, versioned native release assets, and release promotion
@@ -768,6 +769,40 @@ failed request must not be used.
 kusto query "StormEvents | take 1" --cluster https://help.kusto.windows.net --database Samples --log-level Information
 ```
 
+## Telemetry
+
+`kusto` has two independent kinds of telemetry, both built on OpenTelemetry. See [PRIVACY.md](PRIVACY.md) for exactly what's collected, where it's stored, and how it's handled.
+
+### Usage telemetry
+
+Official builds send basic usage data to the maintainer's Azure Application Insights to help improve the CLI: the command name (never its arguments, queries, results, or cluster/database names), its outcome category, the CLI version and channel, the OS and architecture, a detected AI agent name, whether you appear to use a Microsoft corporate account, and random tracking and session IDs. Builds without an embedded connection string, including local and pull-request builds, never collect it.
+
+Usage telemetry is on by default. To opt out, set either environment variable (opting out also deletes queued usage data on the next command):
+
+```powershell
+$env:KUSTO_CLI_TELEMETRY_OPT_OUT = "1"   # or: $env:DO_NOT_TRACK = "1"
+```
+
+- The first tracked command in a Kusto profile prints a notice to stderr and records nothing. The notice isn't shown again once the `telemetry-id` file exists.
+- Commands never send usage data themselves. They write one small event file to `telemetry/pending/` in the Kusto profile directory, and when a send is due they start a hidden background `kusto _telemetry send --background` process without waiting for it. Only one sender runs at a time, it gives up after about 30 seconds, and by default sends happen at most once an hour. Queued events are kept until accepted (at most 1,000 events, for about two days).
+- Help, `--version`, parse errors, `completions`, background update checks, and internal maintenance commands aren't tracked.
+- `kusto _telemetry status` shows whether usage telemetry is on, the tracking ID, the queue size, and the last send attempt. `kusto _telemetry send` sends queued events immediately. `KUSTO_CLI_TELEMETRY_SEND_INTERVAL_MINUTES` overrides the send interval, which is useful for testing.
+
+### Developer telemetry (OpenTelemetry)
+
+To diagnose the CLI, export its traces, metrics, and logs with the standard OTLP environment variables, for example to a local [Aspire dashboard](https://aspire.dev/dashboard/standalone/):
+
+```powershell
+docker run --rm -it -p 18888:18888 -p 4317:18889 mcr.microsoft.com/dotnet/aspire-dashboard:latest
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
+kusto query "StormEvents | take 5" --cluster help --database Samples
+```
+
+- Developer telemetry is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or a signal-specific `OTEL_EXPORTER_OTLP_{TRACES|METRICS|LOGS}_ENDPOINT` is set. Only the configured signals are exported. `OTEL_SDK_DISABLED=true` or `OTEL_{TRACES|METRICS|LOGS}_EXPORTER=none` turns signals off, and the other standard variables (protocol, headers, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`) apply. The default service name is `kusto-cli`.
+- Traces have a root `kusto <command>` span with child spans for Kusto requests, token acquisition, schema cache lookups, dashboard requests, and update checks, plus HTTP client and Azure SDK spans. Set `TRACEPARENT` (and optionally `TRACESTATE`) to make the command join an existing trace.
+- Metrics include `kusto.cli.command.duration`, `kusto.cli.request.duration`, `kusto.cli.auth.token.duration`, and `kusto.cli.schema_cache.lookups`, plus .NET HTTP and runtime metrics. Logs are the same messages written to the log file.
+- Developer telemetry doesn't include query text, request or response bodies, tokens, or the usage telemetry IDs. It's independent of the usage telemetry opt-out.
+
 ## Installer scripts
 
 The repository publishes signed and attested installer candidates as immutable snapshots. The protected `install-scripts` branch serves the promoted installer at `https://kusto.damianedwards.dev/install.ps1`.
@@ -919,6 +954,8 @@ The release system is split into narrowly scoped workflows:
 - `releases-cleanup.yml` retains a configurable number of development and installer snapshots.
 
 Mutable version state lives in `version-state.json` on the workflow-managed `release-state` branch. Release-state writers share one concurrency group.
+
+Official builds embed the Application Insights connection string for [usage telemetry](#usage-telemetry) from the `KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING` repository variable, which `ci.yml` passes only to the development and promotable publish steps. Pull-request and local builds don't set it, so they never collect usage telemetry. The build fails if the value isn't a connection string with an `InstrumentationKey` and an `https` `IngestionEndpoint`. The default send interval is 60 minutes; set the `KUSTO_TELEMETRY_SEND_INTERVAL_MINUTES` build property (at least 5) to change it.
 
 See [Release, signing, provenance, and self-update](docs/release-and-provenance.md)
 for the repository-specific architecture, trust model, setup, recovery, and

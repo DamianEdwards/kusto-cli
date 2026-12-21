@@ -6,7 +6,8 @@ namespace Kusto.Cli;
 /// Decodes and validates the non-secret claims of a JWT access token locally, without
 /// ever logging or persisting the token itself. Only the <c>tid</c> (tenant) and
 /// <c>aud</c> (audience/resource) claims are inspected to confirm the broker returned a
-/// token bound to the expected account tenant and Kusto resource.
+/// token bound to the expected account tenant and Kusto resource, and the <c>tid</c> and
+/// <c>idp</c> claims to classify the account for usage telemetry.
 /// </summary>
 internal static class JwtTokenClaims
 {
@@ -49,23 +50,7 @@ internal static class JwtTokenClaims
         tenantId = null;
         audience = null;
 
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            return false;
-        }
-
-        var segments = accessToken.Split('.');
-        if (segments.Length < 2)
-        {
-            return false;
-        }
-
-        byte[] payloadBytes;
-        try
-        {
-            payloadBytes = DecodeBase64Url(segments[1]);
-        }
-        catch (FormatException)
+        if (!TryDecodePayload(accessToken, out var payloadBytes))
         {
             return false;
         }
@@ -95,6 +80,70 @@ internal static class JwtTokenClaims
         }
 
         return !string.IsNullOrWhiteSpace(tenantId) && !string.IsNullOrWhiteSpace(audience);
+    }
+
+    /// <summary>
+    /// Reads the <c>tid</c> (token tenant) and <c>idp</c> (identity provider, present for guest and personal
+    /// accounts) claims without validating the token. Never throws; returns false when neither can be read.
+    /// </summary>
+    public static bool TryReadIdentityClaims(string accessToken, out string? tenantId, out string? identityProvider)
+    {
+        tenantId = null;
+        identityProvider = null;
+        if (!TryDecodePayload(accessToken, out var payloadBytes))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payloadBytes);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            if (document.RootElement.TryGetProperty("tid", out var tid) && tid.ValueKind == JsonValueKind.String)
+            {
+                tenantId = tid.GetString();
+            }
+
+            if (document.RootElement.TryGetProperty("idp", out var idp) && idp.ValueKind == JsonValueKind.String)
+            {
+                identityProvider = idp.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        return !string.IsNullOrWhiteSpace(tenantId) || !string.IsNullOrWhiteSpace(identityProvider);
+    }
+
+    private static bool TryDecodePayload(string accessToken, out byte[] payloadBytes)
+    {
+        payloadBytes = [];
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return false;
+        }
+
+        var segments = accessToken.Split('.');
+        if (segments.Length < 2)
+        {
+            return false;
+        }
+
+        try
+        {
+            payloadBytes = DecodeBase64Url(segments[1]);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private static bool AudienceMatches(string? audience, string expectedResource)

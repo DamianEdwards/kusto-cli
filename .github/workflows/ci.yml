@@ -16,6 +16,7 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  KUSTO_CLI_TELEMETRY_OPT_OUT: '1'
 
 jobs:
   validate-scripts:
@@ -165,6 +166,7 @@ jobs:
           artifacts-directory: './artifacts/dev'
           artifact-name: native-dev-${{ matrix.rid }}
           smoke-test: ${{ matrix.smoke }}
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
 
   publish-promotable:
     needs: [version, build, test, validate-scripts]
@@ -198,6 +200,7 @@ jobs:
           artifacts-directory: './artifacts/promotable'
           artifact-name: native-promotable-${{ matrix.rid }}
           smoke-test: ${{ matrix.smoke }}
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
 
   publish-macos:
     needs: [version, build, test, validate-scripts]

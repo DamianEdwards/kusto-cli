@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -103,6 +104,48 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
     {
         var clusterUrl = cluster.Url;
         var requestUri = new Uri($"{ClusterUtilities.NormalizeClusterUrl(clusterUrl)}{endpointPath}");
+        var requestKind = endpointPath == "/v2/rest/query" ? "query" : "mgmt";
+        using var activity = KustoInstrumentation.ActivitySource.StartActivity($"kusto {requestKind}", ActivityKind.Client);
+        activity?.SetTag("server.address", requestUri.Host);
+        activity?.SetTag("db.namespace", database);
+        activity?.SetTag("kusto.request.kind", requestKind);
+        var startTimestamp = Stopwatch.GetTimestamp();
+        var outcome = "failure";
+        try
+        {
+            var tables = await ExecuteCoreAsync(cluster, requestUri, payload, database, clientTimeout, activity, cancellationToken);
+            activity?.SetTag("kusto.result.table_count", tables.Count);
+            outcome = "success";
+            return tables;
+        }
+        catch (Exception ex) when (MarkFailed(activity, ex))
+        {
+            throw;
+        }
+        finally
+        {
+            KustoInstrumentation.RequestDuration.Record(
+                Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds,
+                new KeyValuePair<string, object?>("kusto.request.kind", requestKind),
+                new KeyValuePair<string, object?>("kusto.request.outcome", outcome));
+        }
+    }
+
+    private static bool MarkFailed(Activity? activity, Exception exception)
+    {
+        activity?.SetStatus(ActivityStatusCode.Error, exception.GetType().Name);
+        return false;
+    }
+
+    private async Task<List<ParsedKustoTable>> ExecuteCoreAsync(
+        ResolvedCluster cluster,
+        Uri requestUri,
+        KustoRequestPayload payload,
+        string? database,
+        TimeSpan clientTimeout,
+        Activity? activity,
+        CancellationToken cancellationToken)
+    {
         var token = await _tokenProvider.GetTokenAsync(cluster, cancellationToken);
 
         var payloadJson = JsonSerializer.Serialize(payload, KustoJsonSerializerContext.Default.KustoRequestPayload);
@@ -118,6 +161,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         try
         {
             using var response = await _httpClient.SendAsync(request, timeoutSource.Token);
+            activity?.SetTag("http.response.status_code", (int)response.StatusCode);
             if (!response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);

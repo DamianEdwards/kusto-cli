@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -23,7 +24,7 @@ internal sealed class AdxDashboardService(HttpClient client, TokenCredential cre
     private static readonly TokenRequestContext TokenContext = new(["35e917a9-4d95-4062-9d97-5781291353b9/.default"]);
     private static readonly HttpClient SharedClient = new(new HttpClientHandler { AllowAutoRedirect = false });
 
-    public static AdxDashboardService Create() => new(SharedClient, new AzureCliCredential());
+    public static AdxDashboardService Create() => new(SharedClient, CliTelemetry.Current.WrapCredential(new AzureCliCredential()));
 
     public Task<JsonObject> GetAsync(Guid id, CancellationToken cancellationToken) =>
         SendForObjectAsync(HttpMethod.Get, $"/dashboards/{id:D}", null, cancellationToken);
@@ -76,6 +77,21 @@ internal sealed class AdxDashboardService(HttpClient client, TokenCredential cre
         ?? throw new UserFacingException("ADX returned an unexpected dashboard response.");
 
     private async Task<JsonNode?> SendAsync(HttpMethod method, string path, JsonObject? body, CancellationToken cancellationToken, bool allowNotFound = false)
+    {
+        using var activity = KustoInstrumentation.ActivitySource.StartActivity("kusto dashboard request", ActivityKind.Client);
+        activity?.SetTag("http.request.method", method.Method);
+        try
+        {
+            return await SendCoreAsync(method, path, body, cancellationToken, allowNotFound);
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
+        }
+    }
+
+    private async Task<JsonNode?> SendCoreAsync(HttpMethod method, string path, JsonObject? body, CancellationToken cancellationToken, bool allowNotFound)
     {
         AccessToken token;
         try

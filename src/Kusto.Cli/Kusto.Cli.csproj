@@ -25,12 +25,14 @@
   <ItemGroup>
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Identity.Broker" Version="1.7.0" />
+    <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />
     <PackageReference Include="Hex1b" Version="0.176.0" />
     <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
     <PackageReference Include="Microsoft.Azure.Kusto.Language" Version="12.4.1" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
     <PackageReference Include="NuGet.Versioning" Version="8.0.1" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
     <PackageReference Include="ScottPlot" Version="5.1.59" />
     <PackageReference Include="Sigstore" Version="1.1.1" />
     <PackageReference Include="System.CommandLine" Version="3.0.1" />
@@ -39,6 +41,28 @@
   <ItemGroup>
     <EmbeddedResource Include="DashboardSchemas\*.json" />
   </ItemGroup>
+
+  <!--
+    Usage telemetry is only sent by builds that embed an Application Insights connection string
+    (CI sets KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING for dev and release builds). The send interval is
+    the minimum number of minutes between background sends. See PRIVACY.md.
+  -->
+  <PropertyGroup>
+    <KustoTelemetrySendIntervalMinutes>$(KUSTO_TELEMETRY_SEND_INTERVAL_MINUTES)</KustoTelemetrySendIntervalMinutes>
+    <KustoTelemetrySendIntervalMinutes Condition="'$(KustoTelemetrySendIntervalMinutes)' == ''">60</KustoTelemetrySendIntervalMinutes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="ApplicationInsightsConnectionString" Value="$(KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING)" Condition="'$(KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING)' != ''" />
+    <AssemblyMetadata Include="TelemetrySendIntervalMinutes" Value="$(KustoTelemetrySendIntervalMinutes)" />
+  </ItemGroup>
+
+  <Target Name="ValidateTelemetryBuildSettings" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING)' != '' and (!$([System.Text.RegularExpressions.Regex]::IsMatch('$(KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING)', '(^|;)\s*InstrumentationKey=[0-9a-fA-F-]{36}\s*(;|$)')) or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING)', '(^|;)\s*IngestionEndpoint=(https://|http://(localhost|127\.0\.0\.1)[:/])')))"
+      Text="KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING must be an Application Insights connection string with an InstrumentationKey and an https IngestionEndpoint." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(KustoTelemetrySendIntervalMinutes)', '^([5-9]|[1-9][0-9]+)$'))"
+      Text="KUSTO_TELEMETRY_SEND_INTERVAL_MINUTES must be a whole number of minutes, 5 or more." />
+  </Target>
 
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
     <VerifyProvenanceGeneratorPath>$(MSBuildProjectDirectory)\..\..\scripts\Generate-VerifyProvenance.ps1</VerifyProvenanceGeneratorPath>

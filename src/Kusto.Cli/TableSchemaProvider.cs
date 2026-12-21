@@ -47,9 +47,12 @@ public sealed class TableSchemaProvider(
 
         DatabaseSchemaCacheEntry? schemaEntry = existingEntry;
         string schemaJson;
+        using var activity = KustoInstrumentation.ActivitySource.StartActivity("kusto schema lookup");
+        string cacheResult;
 
         if (refreshOfflineData)
         {
+            cacheResult = "refresh";
             schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
             await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
             schemaJson = schemaEntry.SchemaJson;
@@ -60,10 +63,12 @@ public sealed class TableSchemaProvider(
             {
                 if (!IsExpired(existingEntry!, settings.Ttl))
                 {
+                    cacheResult = "hit";
                     schemaJson = existingEntry!.SchemaJson;
                 }
                 else
                 {
+                    cacheResult = "expired";
                     schemaEntry = await RefreshCacheEntryAsync(existingEntry!, cluster, normalizedClusterUrl, database, cancellationToken);
                     await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
                     schemaJson = schemaEntry.SchemaJson;
@@ -71,6 +76,7 @@ public sealed class TableSchemaProvider(
             }
             else
             {
+                cacheResult = "miss";
                 schemaEntry = await FetchDatabaseSchemaEntryAsync(cluster, normalizedClusterUrl, database, existingEntry, cancellationToken);
                 await _offlineTableDataStore.WriteEntryAsync(config, schemaEntry, cancellationToken, legacyNotesMigrated);
                 schemaJson = schemaEntry.SchemaJson;
@@ -78,8 +84,12 @@ public sealed class TableSchemaProvider(
         }
         else
         {
+            cacheResult = "disabled";
             schemaJson = await FetchDatabaseSchemaJsonAsync(cluster, database, cancellationToken);
         }
+
+        activity?.SetTag("kusto.schema_cache.result", cacheResult);
+        KustoInstrumentation.SchemaCacheLookups.Add(1, new KeyValuePair<string, object?>("kusto.schema_cache.result", cacheResult));
 
         try
         {
