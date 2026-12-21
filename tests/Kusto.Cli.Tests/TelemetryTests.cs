@@ -19,6 +19,8 @@ public sealed class TelemetrySettingsTests
     [Theory]
     [InlineData("1", true)]
     [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("True", true)]
     [InlineData(" YES ", true)]
     [InlineData("on", true)]
     [InlineData("0", false)]

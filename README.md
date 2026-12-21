@@ -777,10 +777,10 @@ kusto query "StormEvents | take 1" --cluster https://help.kusto.windows.net --da
 
 Official builds send basic usage data to the maintainer's Azure Application Insights to help improve the CLI: the command name (never its arguments, queries, results, or cluster/database names), its outcome category, the CLI version and channel, the OS and architecture, a detected AI agent name, whether you appear to use a Microsoft corporate account, and random tracking and session IDs. Builds without an embedded connection string, including local and pull-request builds, never collect it: they don't create a tracking ID or write anything to the telemetry queue.
 
-Usage telemetry is on by default. To opt out, set either environment variable (opting out also deletes queued usage data on the next command):
+Usage telemetry is on by default. To opt out, set either environment variable to `1` or `true` (case-insensitive; `yes` and `on` also work). Opting out also deletes queued usage data on the next command:
 
 ```powershell
-$env:KUSTO_CLI_TELEMETRY_OPT_OUT = "1"   # or: $env:DO_NOT_TRACK = "1"
+$env:KUSTO_CLI_TELEMETRY_OPT_OUT = "1"   # or "true"; $env:DO_NOT_TRACK accepts the same values
 ```
 
 - The first tracked command in a Kusto profile prints a notice to stderr and records nothing. The notice isn't shown again once the `telemetry-id` file exists.

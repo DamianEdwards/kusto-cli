@@ -60,8 +60,8 @@ send it: they don't show the notice, create a tracking ID, or write anything to 
 Usage telemetry is on by default. To turn it off, set either environment variable:
 
 ```shell
-KUSTO_CLI_TELEMETRY_OPT_OUT=1   # or true, yes, on
-DO_NOT_TRACK=1
+KUSTO_CLI_TELEMETRY_OPT_OUT=1   # or true (case-insensitive), yes, on
+DO_NOT_TRACK=1                  # accepts the same values
 ```
 
 The first time a tracked command runs in a profile, the CLI prints a notice about usage telemetry to
