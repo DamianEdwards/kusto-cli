@@ -793,14 +793,24 @@ $env:KUSTO_CLI_TELEMETRY_OPT_OUT = "1"   # or: $env:DO_NOT_TRACK = "1"
 To diagnose the CLI, export its traces, metrics, and logs with the standard OTLP environment variables, for example to a local [Aspire dashboard](https://aspire.dev/dashboard/standalone/):
 
 ```powershell
-docker run --rm -it -p 18888:18888 -p 4317:18889 mcr.microsoft.com/dotnet/aspire-dashboard:latest
+# Start a standalone dashboard; it prints its login URL and OTLP endpoints (gRPC 4317, HTTP 4318).
+aspire dashboard run
+
+# In another terminal:
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
 kusto query "StormEvents | take 5" --cluster help --database Samples
+
+# Inspect the results in the dashboard UI, or from the terminal:
+aspire otel traces --dashboard-url "<dashboard login URL>"
+aspire otel logs --dashboard-url "<dashboard login URL>"
 ```
 
+Without the Aspire CLI, run the dashboard container instead: `docker run --rm -it -p 18888:18888 -p 4317:18889 mcr.microsoft.com/dotnet/aspire-dashboard:latest`.
+
 - Developer telemetry is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or a signal-specific `OTEL_EXPORTER_OTLP_{TRACES|METRICS|LOGS}_ENDPOINT` is set. Only the configured signals are exported. `OTEL_SDK_DISABLED=true` or `OTEL_{TRACES|METRICS|LOGS}_EXPORTER=none` turns signals off, and the other standard variables (protocol, headers, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`) apply. The default service name is `kusto-cli`.
+- Each `kusto` run is a separate process, so dashboards show each run as its own instance of the service. Background update checks inherit the variables and export their own `kusto update` trace.
 - Traces have a root `kusto <command>` span with child spans for Kusto requests, token acquisition, schema cache lookups, dashboard requests, and update checks, plus HTTP client and Azure SDK spans. Set `TRACEPARENT` (and optionally `TRACESTATE`) to make the command join an existing trace.
-- Metrics include `kusto.cli.command.duration`, `kusto.cli.request.duration`, `kusto.cli.auth.token.duration`, and `kusto.cli.schema_cache.lookups`, plus .NET HTTP and runtime metrics. Logs are the same messages written to the log file.
+- Metrics include `kusto.cli.command.duration`, `kusto.cli.request.duration`, `kusto.cli.auth.token.duration`, and `kusto.cli.schema_cache.lookups`, plus .NET HTTP and runtime metrics (the HTTP metrics also count the exporter's own requests to your OTLP endpoint). Logs are the same messages written to the log file.
 - Developer telemetry doesn't include query text, request or response bodies, tokens, or the usage telemetry IDs. It's independent of the usage telemetry opt-out.
 
 ## Installer scripts
