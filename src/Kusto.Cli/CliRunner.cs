@@ -250,7 +250,11 @@ public static class CliRunner
         // Request timeouts are applied per request by KustoHttpService (Kusto's 4-minute default plus a margin,
         // or 'query --timeout'), so the client-wide 100-second default must not cut queries short.
         var httpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var kustoService = new KustoHttpService(httpClient, tokenProvider, loggerFactory.CreateLogger<KustoHttpService>());
+        var kustoService = new KustoHttpService(
+            httpClient,
+            tokenProvider,
+            loggerFactory.CreateLogger<KustoHttpService>(),
+            loggerFactory.CreateLogger(HttpBodyLog.CategoryName));
         var settingsResolver = new SchemaCacheSettingsResolver();
         var offlineTableDataStore = new OfflineTableDataStore(settingsResolver, loggerFactory.CreateLogger<OfflineTableDataStore>());
         var notesStore = new FileNotesStore(

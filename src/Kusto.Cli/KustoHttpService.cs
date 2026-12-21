@@ -4,14 +4,20 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kusto.Cli;
 
-public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider tokenProvider, ILogger<KustoHttpService> logger) : IKustoService
+public sealed class KustoHttpService(
+    HttpClient httpClient,
+    ITokenProvider tokenProvider,
+    ILogger<KustoHttpService> logger,
+    ILogger? bodyLogger = null) : IKustoService
 {
     private readonly HttpClient _httpClient = httpClient;
     private readonly ITokenProvider _tokenProvider = tokenProvider;
     private readonly ILogger<KustoHttpService> _logger = logger;
+    private readonly ILogger _bodyLogger = bodyLogger ?? NullLogger.Instance;
 
     public Task<TabularData> ExecuteManagementCommandAsync(
         ResolvedCluster cluster,
@@ -108,6 +114,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
         using var activity = KustoInstrumentation.ActivitySource.StartActivity($"kusto {requestKind}", ActivityKind.Client);
         activity?.SetTag("server.address", requestUri.Host);
         activity?.SetTag("db.namespace", database);
+        activity?.SetTag("db.query.text", payload.Csl);
         activity?.SetTag("kusto.request.kind", requestKind);
         var startTimestamp = Stopwatch.GetTimestamp();
         var outcome = "failure";
@@ -154,6 +161,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        HttpBodyLog.Request(_bodyLogger, request.Method, requestUri, payloadJson);
 
         // The client-side timeout is per request (HttpClient.Timeout may be shorter; whichever fires first wins).
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -165,6 +173,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             if (!response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+                HttpBodyLog.Response(_bodyLogger, request.Method, requestUri, (int)response.StatusCode, body);
                 _logger.LogError("Kusto request to {Uri} failed with status code {StatusCode}. Body: {Body}", requestUri, (int)response.StatusCode, body);
                 throw new UserFacingException(
                     CreateUserFacingError(response.StatusCode, body, cluster, database),
@@ -172,6 +181,7 @@ public sealed class KustoHttpService(HttpClient httpClient, ITokenProvider token
             }
 
             var responseBody = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            HttpBodyLog.Response(_bodyLogger, request.Method, requestUri, (int)response.StatusCode, responseBody);
             var tables = ParseTables(responseBody);
             if (tables.Count == 0)
             {

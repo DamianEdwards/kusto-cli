@@ -26,6 +26,7 @@ public static class LoggingFactoryBuilder
             builder.ClearProviders();
             builder.SetMinimumLevel(effectiveLevel);
             builder.AddProvider(new FileLoggerProvider(resolvedLogFilePath, effectiveLevel));
+            builder.AddFilter<FileLoggerProvider>(HttpBodyLog.CategoryName, LogLevel.None);
             if (requestedLogLevel.HasValue)
             {
                 if (stderrWriter is null)
@@ -37,11 +38,13 @@ public static class LoggingFactoryBuilder
                     });
                     builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ConsoleFormatter, KustoConsoleFormatter>());
                     builder.AddFilter<ConsoleLoggerProvider>(UsageEvents.CategoryName, LogLevel.None);
+                    builder.AddFilter<ConsoleLoggerProvider>(HttpBodyLog.CategoryName, LogLevel.None);
                 }
                 else
                 {
                     builder.AddProvider(new StderrLoggerProvider(effectiveLevel, resolvedStderr, useAnsi: false));
                     builder.AddFilter<StderrLoggerProvider>(UsageEvents.CategoryName, LogLevel.None);
+                    builder.AddFilter<StderrLoggerProvider>(HttpBodyLog.CategoryName, LogLevel.None);
                 }
             }
 

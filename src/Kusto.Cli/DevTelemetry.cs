@@ -65,6 +65,9 @@ internal sealed class DevTelemetry : IDisposable
             options.IncludeFormattedMessage = true;
             options.AddOtlpExporter(ConfigureExporter);
         });
+
+        // Request/response bodies are exported regardless of --log-level; no other logger receives them.
+        builder.AddFilter<OpenTelemetryLoggerProvider>(HttpBodyLog.CategoryName, HttpBodyLog.Level);
     }
 
     /// <summary>

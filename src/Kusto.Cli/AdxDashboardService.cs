@@ -6,6 +6,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Azure.Core;
 using Azure.Identity;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kusto.Cli;
 
@@ -18,13 +20,17 @@ internal interface IAdxDashboardService
     Task DeleteAsync(Guid id, CancellationToken cancellationToken);
 }
 
-internal sealed class AdxDashboardService(HttpClient client, TokenCredential credential) : IAdxDashboardService
+internal sealed class AdxDashboardService(HttpClient client, TokenCredential credential, ILogger? bodyLogger = null) : IAdxDashboardService
 {
     private const string ApiOrigin = "https://dashboards.kusto.windows.net";
     private static readonly TokenRequestContext TokenContext = new(["35e917a9-4d95-4062-9d97-5781291353b9/.default"]);
     private static readonly HttpClient SharedClient = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private readonly ILogger _bodyLogger = bodyLogger ?? NullLogger.Instance;
 
-    public static AdxDashboardService Create() => new(SharedClient, CliTelemetry.Current.WrapCredential(new AzureCliCredential()));
+    public static AdxDashboardService Create(ILoggerFactory loggerFactory) => new(
+        SharedClient,
+        CliTelemetry.Current.WrapCredential(new AzureCliCredential()),
+        loggerFactory.CreateLogger(HttpBodyLog.CategoryName));
 
     public Task<JsonObject> GetAsync(Guid id, CancellationToken cancellationToken) =>
         SendForObjectAsync(HttpMethod.Get, $"/dashboards/{id:D}", null, cancellationToken);
@@ -107,12 +113,19 @@ internal sealed class AdxDashboardService(HttpClient client, TokenCredential cre
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
         if (body is not null)
         {
-            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            var requestJson = body.ToJsonString();
+            request.Content = new StringContent(requestJson, Encoding.UTF8, "application/json");
+            HttpBodyLog.Request(_bodyLogger, method, request.RequestUri!, requestJson);
         }
 
         try
         {
             using var response = await client.SendAsync(request, cancellationToken);
+            // Failed responses are only read when developer telemetry captures bodies.
+            var json = response.IsSuccessStatusCode || HttpBodyLog.IsEnabled(_bodyLogger)
+                ? await response.Content.ReadAsStringAsync(cancellationToken)
+                : null;
+            HttpBodyLog.Response(_bodyLogger, method, request.RequestUri!, (int)response.StatusCode, json);
             if (allowNotFound && response.StatusCode == HttpStatusCode.NotFound)
             {
                 return null;
@@ -131,8 +144,7 @@ internal sealed class AdxDashboardService(HttpClient client, TokenCredential cre
                 });
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            return json.Length == 0 ? null : JsonNode.Parse(json);
+            return json!.Length == 0 ? null : JsonNode.Parse(json);
         }
         catch (JsonException)
         {

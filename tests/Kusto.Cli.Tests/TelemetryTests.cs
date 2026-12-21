@@ -941,6 +941,100 @@ public sealed class TelemetryWireTests : IDisposable
         Assert.DoesNotContain("service.instance.id", attributes.Keys);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DevTelemetry_ExportsQueryTextAndHttpBodiesOnlyThroughOtlp(bool verboseLocalLogs)
+    {
+        var capture = new CaptureHandler(HttpStatusCode.OK);
+        using var otlpClient = new HttpClient(capture);
+        var dev = new DevTelemetry(DevTelemetrySignals.Traces | DevTelemetrySignals.Logs, options =>
+        {
+            options.Protocol = OtlpExportProtocol.HttpProtobuf;
+            options.Endpoint = new Uri("http://localhost:4318/v1/otlp");
+            options.HttpClientFactory = () => otlpClient;
+        });
+        var logFile = _directory.File("kusto.log");
+        var stderr = new StringWriter();
+        // Bodies are exported at the default level and never reach the file or stderr, even at --log-level trace.
+        var loggerFactory = LoggingFactoryBuilder.Create(verboseLocalLogs ? LogLevel.Trace : null, logFile, stderr, dev.ConfigureLogging);
+        using var kustoClient = new HttpClient(new KustoStubHandler(
+            """[{"FrameType":"DataTable","TableName":"PrimaryResult","TableKind":"PrimaryResult","Columns":[{"ColumnName":"v","ColumnType":"string"}],"Rows":[["response-body-marker"]]},{"FrameType":"DataSetCompletion","HasErrors":false}]"""));
+        var service = new KustoHttpService(
+            kustoClient,
+            new FixedTokenProvider("bearer-token-marker"),
+            loggerFactory.CreateLogger<KustoHttpService>(),
+            loggerFactory.CreateLogger(HttpBodyLog.CategoryName));
+
+        await service.ExecuteQueryAsync(new ResolvedCluster(null, "https://help.kusto.windows.net"), "Samples", "print query_text_marker = 1", false, CancellationToken.None);
+        loggerFactory.Dispose();
+        dev.Dispose();
+
+        var exported = string.Join('\n', capture.Bodies);
+        Assert.Contains("db.query.text", exported, StringComparison.Ordinal);
+        Assert.Contains("kusto.http.request.body", exported, StringComparison.Ordinal);
+        Assert.Contains("query_text_marker", exported, StringComparison.Ordinal);
+        Assert.Contains("kusto.http.response.body", exported, StringComparison.Ordinal);
+        Assert.Contains("response-body-marker", exported, StringComparison.Ordinal);
+        Assert.DoesNotContain("bearer-token-marker", exported, StringComparison.Ordinal);
+        var fileLog = File.Exists(logFile) ? File.ReadAllText(logFile) : "";
+        foreach (var local in new[] { fileLog, stderr.ToString() })
+        {
+            Assert.DoesNotContain(HttpBodyLog.CategoryName, local, StringComparison.Ordinal);
+            Assert.DoesNotContain("query_text_marker", local, StringComparison.Ordinal);
+            Assert.DoesNotContain("response-body-marker", local, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void HttpBodyLog_CapsLongBodies()
+    {
+        var capture = new AttributeCaptureProvider();
+        using var loggerFactory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
+        var body = new string('x', HttpBodyLog.MaxBodyLength + 10);
+
+        HttpBodyLog.Response(loggerFactory.CreateLogger(HttpBodyLog.CategoryName), HttpMethod.Post, new Uri("https://help.kusto.windows.net/v2/rest/query"), 200, body);
+
+        var attributes = Assert.Single(capture.Entries);
+        Assert.Equal(HttpBodyLog.MaxBodyLength, Assert.IsType<string>(attributes["kusto.http.response.body"]).Length);
+        Assert.Equal(body.Length, attributes["kusto.http.body.length"]);
+        Assert.Equal(true, attributes["kusto.http.body.truncated"]);
+    }
+
+    private sealed class AttributeCaptureProvider : ILoggerProvider, ILogger
+    {
+        public List<Dictionary<string, object?>> Entries { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (state is IReadOnlyList<KeyValuePair<string, object?>> values)
+            {
+                Entries.Add(values.ToDictionary(pair => pair.Key, pair => pair.Value));
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FixedTokenProvider(string token) : ITokenProvider
+    {
+        public Task<string> GetTokenAsync(ResolvedCluster cluster, CancellationToken cancellationToken) => Task.FromResult(token);
+    }
+
+    private sealed class KustoStubHandler(string responseJson) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(responseJson, Encoding.UTF8, "application/json") });
+    }
+
     private static bool IsAbsentOrNull(JsonElement element, string name)
         => !element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null;
 

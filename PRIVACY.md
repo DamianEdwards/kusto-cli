@@ -143,8 +143,10 @@ sends data only to the endpoint you configure.
 
 It can include command and request timings, cluster host names, database names, HTTP request URLs
 (without query strings), status codes, runtime and HTTP metrics, and the same technical log messages as
-the log file, which can include error messages returned by Kusto. It doesn't include query text,
-request or response bodies, tokens, or the usage telemetry IDs.
+the log file, which can include error messages returned by Kusto. When traces are exported, it includes
+the full text of every query and management command. When logs are exported, it includes the request
+and response bodies of Kusto and dashboard requests (up to 256 KiB each), which contain query text, query
+results, and dashboard definitions. It never includes access tokens or the usage telemetry IDs.
 
 Whoever configures the endpoint controls where the data goes, who can access it, and how long it's
 kept. Usage telemetry opt-out doesn't turn off developer telemetry you explicitly configured. Don't send

@@ -2,12 +2,13 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
 
 namespace Kusto.Cli;
 
 internal static class DashboardCommands
 {
-    public static Command Create(Option<string> format, Option<string?> logLevel, Func<IAdxDashboardService>? serviceFactory = null)
+    public static Command Create(Option<string> format, Option<string?> logLevel, Func<ILoggerFactory, IAdxDashboardService>? serviceFactory = null)
     {
         serviceFactory ??= AdxDashboardService.Create;
         var group = new Command("dashboard", "Experimental: manage Azure Public Cloud Data Explorer dashboards using an unsupported API.");
@@ -20,7 +21,7 @@ internal static class DashboardCommands
             var config = await runtime.ConfigStore.LoadAsync(ct);
             return parse.GetValue(savedOnly)
                 ? ListSaved(config)
-                : ListCatalog(config, await serviceFactory().ListAsync(ct));
+                : ListCatalog(config, await serviceFactory(runtime.LoggerFactory).ListAsync(ct));
         }, parse => parse.GetValue(savedOnly), parse => parse.GetValue(savedOnly));
 
         var addName = new Argument<string>("name") { Description = "Name to save the dashboard as." };
@@ -39,7 +40,7 @@ internal static class DashboardCommands
             var id = DashboardDefinition.ParseId(parse.GetRequiredValue(addId).Trim());
             var config = await runtime.ConfigStore.LoadAsync(ct);
             DashboardReferences.EnsureCanSave(config, name, id);
-            var document = await serviceFactory().GetAsync(id, ct);
+            var document = await serviceFactory(runtime.LoggerFactory).GetAsync(id, ct);
             var saved = await SaveAsync(runtime, name, id, DashboardDefinition.GetString(document, "title"), parse.GetValue(addDescription), ct);
             return DescribeSaved(saved, $"Saved dashboard '{saved.Name}'.");
         });
@@ -63,7 +64,7 @@ internal static class DashboardCommands
         BindWithRuntime(show.Command, async (parse, runtime, ct) =>
         {
             var (config, id) = await ResolveAsync(runtime, parse.GetRequiredValue(show.Id), ct);
-            var document = await serviceFactory().GetAsync(id, ct);
+            var document = await serviceFactory(runtime.LoggerFactory).GetAsync(id, ct);
             AddSaveHint(runtime, config, id, DashboardDefinition.GetString(document, "title"));
             return Describe(config, id, document);
         });
@@ -74,7 +75,7 @@ internal static class DashboardCommands
         BindWithRuntime(export.Command, async (parse, runtime, ct) =>
         {
             var (config, id) = await ResolveAsync(runtime, parse.GetRequiredValue(export.Id), ct);
-            var document = DashboardDefinition.ToPortable(await serviceFactory().GetAsync(id, ct));
+            var document = DashboardDefinition.ToPortable(await serviceFactory(runtime.LoggerFactory).GetAsync(id, ct));
             if (DashboardHints.BuildTestQueriesHint(config, id, document, runtime.Hints.IsAgent) is { } testHint)
             {
                 runtime.Hints.Add(testHint);
@@ -124,7 +125,7 @@ internal static class DashboardCommands
             var input = await DashboardDefinition.ReadAsync(parse.GetRequiredValue(createFile), Console.In, ct);
             var definition = DashboardDefinition.PrepareCreate(input);
             WarnIfInvalid(definition, parse.GetRequiredValue(createFile));
-            var document = await serviceFactory().CreateAsync(definition, ct);
+            var document = await serviceFactory(runtime.LoggerFactory).CreateAsync(definition, ct);
             var id = ReadServiceId(document);
             if (name is null)
             {
@@ -156,7 +157,7 @@ internal static class DashboardCommands
             var input = await DashboardDefinition.ReadAsync(parse.GetRequiredValue(updateFile), Console.In, ct);
             var definition = DashboardDefinition.PrepareUpdate(input, id, parse.GetValue(eTag));
             WarnIfInvalid(definition, parse.GetRequiredValue(updateFile));
-            var document = await serviceFactory().UpdateAsync(id, definition, ct);
+            var document = await serviceFactory(runtime.LoggerFactory).UpdateAsync(id, definition, ct);
             var title = DashboardDefinition.GetString(document, "title");
             if (DashboardReferences.FindById(config, id) is { } saved && title is not null && saved.Title != title)
             {
@@ -183,7 +184,7 @@ internal static class DashboardCommands
                 return new CliOutput { Message = "Dashboard not deleted." };
             }
 
-            await serviceFactory().DeleteAsync(id, ct);
+            await serviceFactory(runtime.LoggerFactory).DeleteAsync(id, ct);
             if (saved is not null)
             {
                 config.Dashboards!.Remove(saved);
