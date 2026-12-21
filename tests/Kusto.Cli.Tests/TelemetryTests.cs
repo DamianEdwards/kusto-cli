@@ -676,6 +676,21 @@ public sealed class TelemetrySenderTests : IDisposable
     }
 
     [Fact]
+    public void Send_WaitsForSlowExportsInsteadOfTreatingThemAsFailed()
+    {
+        // ForceFlush can return once a batch has been read (it polls every second), while the export is still running.
+        _storage.Queue.TryEnqueue(TelemetryTestData.CreateEvent(DateTimeOffset.UtcNow));
+        _storage.Queue.TryEnqueue(TelemetryTestData.CreateEvent(DateTimeOffset.UtcNow));
+        var exporter = new SlowExporter(TimeSpan.FromMilliseconds(1500));
+
+        var result = CreateSender(exporter).Send(background: false, TimeSpan.FromSeconds(30));
+
+        Assert.Equal(new TelemetrySendResult(TelemetrySendStatus.Sent, Sent: 2), result);
+        Assert.Equal(2, exporter.Exported);
+        Assert.Empty(_storage.Queue.GetPendingFiles());
+    }
+
+    [Fact]
     public void Send_ReturnsAfterTheDeadlineWhenTheExporterHangs()
     {
         _storage.Queue.TryEnqueue(TelemetryTestData.CreateEvent(DateTimeOffset.UtcNow));
@@ -717,8 +732,33 @@ public sealed class TelemetrySenderTests : IDisposable
     {
         public override ExportResult Export(in Batch<LogRecord> batch)
         {
+            // Read the batch first like real exporters do, so ForceFlush reports it as consumed.
+            foreach (var _ in batch)
+            {
+            }
+
             release.Wait(TimeSpan.FromSeconds(30));
             return ExportResult.Failure;
+        }
+    }
+
+    private sealed class SlowExporter(TimeSpan delay) : BaseExporter<LogRecord>
+    {
+        private int _exported;
+
+        public int Exported => Volatile.Read(ref _exported);
+
+        public override ExportResult Export(in Batch<LogRecord> batch)
+        {
+            var count = 0;
+            foreach (var _ in batch)
+            {
+                count++;
+            }
+
+            Thread.Sleep(delay);
+            Interlocked.Add(ref _exported, count);
+            return ExportResult.Success;
         }
     }
 }

@@ -115,13 +115,16 @@ internal sealed class TelemetrySender(
                     replayLogger.Log(LogLevel.Information, default, CreateAttributes(item.Event), null, static (_, _) => string.Empty);
                 }
 
-                if (!batchProcessor.ForceFlush((int)Math.Ceiling(remaining.TotalMilliseconds)))
+                // ForceFlush only starts the export: it can return once the batch has been read, while the POST is
+                // still in flight. The result is known only when the exporter returns for every record.
+                batchProcessor.ForceFlush((int)Math.Ceiling(remaining.TotalMilliseconds));
+                if (!exporter.WaitForExports(chunk.Length, deadline - stopwatch.Elapsed, out var succeeded))
                 {
                     status = TelemetrySendStatus.TimedOut;
                     break;
                 }
 
-                if (!exporter.AllSucceeded)
+                if (!succeeded)
                 {
                     status = TelemetrySendStatus.Failed;
                     break;
@@ -240,22 +243,52 @@ internal sealed class TelemetrySender(
         }
     }
 
-    /// <summary>Records whether every export since the last <see cref="Reset"/> succeeded.</summary>
+    /// <summary>Tracks how many records the inner exporter has finished exporting since the last <see cref="Reset"/>.</summary>
     private sealed class ExportResultTracker(BaseExporter<LogRecord> inner) : BaseExporter<LogRecord>
     {
-        private int _exports;
-        private int _failures;
-
-        public bool AllSucceeded => Volatile.Read(ref _exports) > 0 && Volatile.Read(ref _failures) == 0;
+        // A monitor (not System.Threading.Lock) so senders can wait for export completion with Monitor.Wait.
+        private readonly object _gate = new();
+        private long _exported;
+        private bool _failed;
 
         public void Reset()
         {
-            Volatile.Write(ref _exports, 0);
-            Volatile.Write(ref _failures, 0);
+            lock (_gate)
+            {
+                _exported = 0;
+                _failed = false;
+            }
+        }
+
+        /// <summary>
+        /// Waits until <paramref name="count"/> records have been exported or an export has failed. Returns false
+        /// on timeout; otherwise <paramref name="succeeded"/> reports whether every export succeeded.
+        /// </summary>
+        public bool WaitForExports(long count, TimeSpan timeout, out bool succeeded)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            lock (_gate)
+            {
+                while (!_failed && _exported < count)
+                {
+                    var remaining = timeout - stopwatch.Elapsed;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        succeeded = false;
+                        return false;
+                    }
+
+                    Monitor.Wait(_gate, remaining);
+                }
+
+                succeeded = !_failed;
+                return true;
+            }
         }
 
         public override ExportResult Export(in Batch<LogRecord> batch)
         {
+            var count = batch.Count;
             ExportResult result;
             try
             {
@@ -266,10 +299,11 @@ internal sealed class TelemetrySender(
                 result = ExportResult.Failure;
             }
 
-            Interlocked.Increment(ref _exports);
-            if (result != ExportResult.Success)
+            lock (_gate)
             {
-                Interlocked.Increment(ref _failures);
+                _exported += count;
+                _failed |= result != ExportResult.Success;
+                Monitor.PulseAll(_gate);
             }
 
             return result;
