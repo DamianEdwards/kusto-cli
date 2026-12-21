@@ -135,7 +135,7 @@ public static class ClusterUtilities
     {
         var normalized = NormalizeClusterUrl(clusterUrl);
         var known = FindKnownCluster(config, normalized);
-        return new ResolvedCluster(known?.Name, normalized, known?.Authentication);
+        return new ResolvedCluster(known?.Name, normalized, LoginProfiles.GetEffectiveAuthentication(config, known));
     }
 
     private static ClusterAuthentication? NormalizeAuthentication(
@@ -158,6 +158,9 @@ public static class ClusterUtilities
                 Account = string.IsNullOrWhiteSpace(authentication.Account)
                     ? null
                     : authentication.Account.Trim(),
+                Login = string.IsNullOrWhiteSpace(authentication.Login)
+                    ? null
+                    : authentication.Login.Trim(),
                 ExtensionData = authentication.ExtensionData is null
                     ? null
                     : new Dictionary<string, JsonElement>(
@@ -169,7 +172,8 @@ public static class ClusterUtilities
         return ClusterAuthenticationParser.ParseForAdd(
             authentication.Mode,
             authentication.TenantId,
-            authentication.Account);
+            authentication.Account,
+            authentication.Login);
     }
 
     /// <summary>
@@ -191,7 +195,7 @@ public static class ClusterUtilities
             ?? throw new UserFacingException(
                 $"Cluster '{trimmed}' is not a saved cluster name, cluster URL, or host. Pass the full URL (for example --cluster https://help.kusto.windows.net), " +
                 "or save it with 'kusto cluster add <name> <url>'. Run 'kusto cluster list' to see saved clusters.");
-        return new ResolvedCluster(known?.Name, url, known?.Authentication);
+        return new ResolvedCluster(known?.Name, url, LoginProfiles.GetEffectiveAuthentication(config, known));
     }
 
     private static string? TryExpandClusterReference(KustoConfig config, string reference, out KnownCluster? known)
@@ -319,6 +323,26 @@ public static class ClusterUtilities
                 current.Authentication,
                 validateAuthentication);
         }
+
+        if (config.Logins is not null)
+        {
+            config.Logins = config.Logins
+                .Where(login => !string.IsNullOrWhiteSpace(login.Name))
+                .Select(login => new KnownLogin
+                {
+                    Name = login.Name.Trim(),
+                    TenantId = string.IsNullOrWhiteSpace(login.TenantId) ? LoginConstants.OrganizationsTenant : login.TenantId.Trim(),
+                    Account = string.IsNullOrWhiteSpace(login.Account) ? null : login.Account.Trim(),
+                    Cloud = string.IsNullOrWhiteSpace(login.Cloud) ? LoginClouds.Public : login.Cloud.Trim().ToLowerInvariant()
+                })
+                .ToList();
+            if (config.Logins.Count == 0)
+            {
+                config.Logins = null;
+            }
+        }
+
+        config.DefaultLogin = string.IsNullOrWhiteSpace(config.DefaultLogin) ? null : config.DefaultLogin.Trim();
 
         var normalizedOverrides = new List<SchemaCacheOverride>();
         foreach (var current in config.SchemaCache.Overrides)

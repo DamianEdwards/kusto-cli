@@ -210,7 +210,25 @@ public static class CliRunner
             windowHandleProvider,
             tokenCacheName,
             loggerFactory.CreateLogger<WamTokenProvider>());
-        var tokenProvider = new RoutingTokenProvider(defaultTokenProvider, wamTokenProvider);
+
+        var loginTokenCacheName = $"{tokenCacheName}-logins";
+        var loginCredentialFactory = new LoginCredentialFactory();
+        var loginRecordStore = new AuthenticationRecordStore(
+            Path.Combine(authDirectory, "logins"),
+            loggerFactory.CreateLogger<AuthenticationRecordStore>());
+        var loginTokenProvider = new LoginTokenProvider(
+            configStore,
+            loginCredentialFactory,
+            loginRecordStore,
+            loginTokenCacheName,
+            loggerFactory.CreateLogger<LoginTokenProvider>());
+        var loginAuthenticator = new LoginAuthenticator(
+            loginCredentialFactory,
+            loginRecordStore,
+            loginTokenCacheName,
+            stderrWriter ?? Console.Error,
+            loggerFactory.CreateLogger<LoginAuthenticator>());
+        var tokenProvider = new RoutingTokenProvider(defaultTokenProvider, wamTokenProvider, loginTokenProvider);
 
         var clusterAuthenticationService = new WamClusterAuthenticator(
             platform,
@@ -275,7 +293,8 @@ public static class CliRunner
             metadataHttpClient)
         {
             Hints = hints ?? new HintCollector(AgentEnvironment.Detect()),
-            HintEmitter = hintEmitterFactory?.Invoke(logger) ?? HintEmitter.CreateDefault(logger)
+            HintEmitter = hintEmitterFactory?.Invoke(logger) ?? HintEmitter.CreateDefault(logger),
+            LoginAuthenticator = loginAuthenticator
         };
     }
 

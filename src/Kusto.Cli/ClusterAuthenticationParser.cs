@@ -13,11 +13,17 @@ internal static class ClusterAuthenticationParser
     /// <summary>
     /// Parses the arguments for <c>cluster add</c>. Returns <c>null</c> for the default flow.
     /// </summary>
-    public static ClusterAuthentication? ParseForAdd(string? authMode, string? tenant, string? account)
+    public static ClusterAuthentication? ParseForAdd(string? authMode, string? tenant, string? account, string? login = null)
     {
-        var mode = NormalizeMode(authMode);
+        login = Trim(login);
+        var mode = authMode is null && login is not null ? ClusterAuthenticationModes.Login : NormalizeMode(authMode);
         tenant = Trim(tenant);
         account = Trim(account);
+
+        if (login is not null && mode != ClusterAuthenticationModes.Login)
+        {
+            throw new UserFacingException("'--login' can't be combined with '--auth default' or '--auth wam'.");
+        }
 
         switch (mode)
         {
@@ -28,6 +34,24 @@ internal static class ClusterAuthenticationParser
                 }
 
                 return null;
+
+            case ClusterAuthenticationModes.Login:
+                if (tenant is not null || account is not null)
+                {
+                    throw new UserFacingException(
+                        "'--tenant' and '--account' belong to the login, not the cluster. Set them with 'kusto auth login <name> --tenant <tenant> --account <user@domain>'.");
+                }
+
+                if (login is null)
+                {
+                    throw new UserFacingException("Login authentication requires '--login <name>'. Run 'kusto auth list' to see logins.");
+                }
+
+                return new ClusterAuthentication
+                {
+                    Mode = ClusterAuthenticationModes.Login,
+                    Login = LoginProfiles.ValidateName(login)
+                };
 
             case ClusterAuthenticationModes.Wam:
                 if (tenant is null || account is null)
@@ -46,7 +70,7 @@ internal static class ClusterAuthenticationParser
 
             default:
                 throw new UserFacingException(
-                    $"Unknown authentication mode '{authMode}'. Valid values are 'default' or 'wam'.");
+                    $"Unknown authentication mode '{authMode}'. Valid values are 'default', 'wam', or 'login'.");
         }
     }
 

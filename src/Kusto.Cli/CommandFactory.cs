@@ -31,6 +31,7 @@ public static class CommandFactory
             BuildExamplesCommand(formatOption, logLevelOption),
             ContextCommands.Create(formatOption, logLevelOption),
             BuildClusterCommand(formatOption, logLevelOption),
+            AuthCommands.Create(formatOption, logLevelOption),
             BuildDatabaseCommand(formatOption, logLevelOption),
             DashboardCommands.Create(formatOption, logLevelOption),
             BuildTableCommand(formatOption, logLevelOption),
@@ -176,16 +177,16 @@ public static class CommandFactory
                 foreach (var cluster in config.Clusters.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
                 {
                     config.DefaultDatabases.TryGetValue(cluster.Url, out var defaultDatabase);
-                    var isWam = ClusterAuthenticationModes.IsWam(cluster.Authentication);
+                    var (auth, account, tenant) = DescribeAuthentication(config, cluster);
                     rows.Add(
                     [
                         cluster.Name,
                         cluster.Url,
                         string.Equals(config.DefaultClusterUrl, cluster.Url, StringComparison.OrdinalIgnoreCase) ? "*" : string.Empty,
                         defaultDatabase,
-                        ClusterAuthenticationModes.GetDisplayName(cluster.Authentication),
-                        isWam ? cluster.Authentication?.Account : null,
-                        isWam ? cluster.Authentication?.TenantId : null
+                        auth,
+                        account,
+                        tenant
                     ]);
                 }
 
@@ -219,20 +220,20 @@ public static class CommandFactory
 
                 var normalizedUrl = ClusterUtilities.NormalizeClusterUrl(cluster.Url);
                 config.DefaultDatabases.TryGetValue(normalizedUrl, out var defaultDatabase);
-                var isWam = ClusterAuthenticationModes.IsWam(cluster.Authentication);
+                var (auth, account, tenant) = DescribeAuthentication(config, cluster);
                 var properties = new Dictionary<string, string?>
                 {
                     ["Name"] = cluster.Name,
                     ["Url"] = normalizedUrl,
                     ["Default"] = string.Equals(config.DefaultClusterUrl, normalizedUrl, StringComparison.OrdinalIgnoreCase) ? "true" : "false",
                     ["DefaultDatabase"] = defaultDatabase,
-                    ["Auth"] = ClusterAuthenticationModes.GetDisplayName(cluster.Authentication)
+                    ["Auth"] = auth
                 };
 
-                if (isWam)
+                if (account is not null || tenant is not null)
                 {
-                    properties["Account"] = cluster.Authentication?.Account;
-                    properties["Tenant"] = cluster.Authentication?.TenantId;
+                    properties["Account"] = account;
+                    properties["Tenant"] = tenant;
                 }
 
                 var notesDocument = await runtime.NotesStore.ReadAsync(config, ct);
@@ -253,9 +254,9 @@ public static class CommandFactory
         var useOption = new Option<bool>("--use") { Description = "Also set this cluster as the active/default cluster." };
         var addAuthOption = new Option<string?>("--auth")
         {
-            Description = "Authentication mode for this cluster: default (DefaultAzureCredential) or wam (Windows broker, cross-tenant)."
+            Description = "Authentication mode for this cluster: default (DefaultAzureCredential, or the default login when one is set), wam (Windows broker, cross-tenant), or login (a named login; implied by --login)."
         };
-        addAuthOption.AcceptOnlyFromAmong(ClusterAuthenticationModes.Default, ClusterAuthenticationModes.Wam);
+        addAuthOption.AcceptOnlyFromAmong(ClusterAuthenticationModes.Default, ClusterAuthenticationModes.Wam, ClusterAuthenticationModes.Login);
         var addTenantOption = new Option<string?>("--tenant")
         {
             Description = "Entra tenant GUID to authenticate against. Required with --auth wam."
@@ -264,12 +265,17 @@ public static class CommandFactory
         {
             Description = "Work account UPN (user@domain) to bind sign-in to. Required with --auth wam."
         };
+        var addLoginOption = new Option<string?>("--login")
+        {
+            Description = "Named login (from 'kusto auth login') to use for this cluster."
+        };
         addCommand.Add(clusterNameArgument);
         addCommand.Add(clusterUrlArgument);
         addCommand.Add(useOption);
         addCommand.Add(addAuthOption);
         addCommand.Add(addTenantOption);
         addCommand.Add(addAccountOption);
+        addCommand.Add(addLoginOption);
         addCommand.SetAction((parseResult, cancellationToken) =>
         {
             var format = parseResult.GetRequiredValue(formatOption);
@@ -280,11 +286,17 @@ public static class CommandFactory
             var authMode = parseResult.GetValue(addAuthOption);
             var tenant = parseResult.GetValue(addTenantOption);
             var account = parseResult.GetValue(addAccountOption);
+            var login = parseResult.GetValue(addLoginOption);
 
             return CliRunner.RunAsync(format, logLevel, async (runtime, ct) =>
             {
-                var authentication = ClusterAuthenticationParser.ParseForAdd(authMode, tenant, account);
+                var authentication = ClusterAuthenticationParser.ParseForAdd(authMode, tenant, account, login);
                 var config = await runtime.ConfigStore.LoadAsync(ct);
+                if (ClusterAuthenticationModes.IsLogin(authentication))
+                {
+                    authentication!.Login = LoginProfiles.Require(config, authentication.Login!).Name;
+                }
+
                 var normalizedUrl = ClusterUtilities.NormalizeClusterUrl(url);
                 if (ClusterUtilities.FindKnownCluster(config, name) is not null)
                 {
@@ -309,9 +321,12 @@ public static class CommandFactory
                 }
 
                 await runtime.ConfigStore.SaveAsync(config, ct);
-                var authSuffix = authentication is not null
-                    ? $" using WAM sign-in for '{authentication.Account}'. Run 'kusto cluster login {name}' to sign in."
-                    : ".";
+                var authSuffix = authentication switch
+                {
+                    null => ".",
+                    _ when ClusterAuthenticationModes.IsLogin(authentication) => $" using login '{authentication.Login}'.",
+                    _ => $" using WAM sign-in for '{authentication.Account}'. Run 'kusto cluster login {name}' to sign in."
+                };
                 var message = setAsDefault
                     ? $"Added cluster '{name}' ({normalizedUrl}) and set it as default{authSuffix}"
                     : $"Added cluster '{name}' ({normalizedUrl}){authSuffix}";
@@ -402,6 +417,21 @@ public static class CommandFactory
                     throw new UserFacingException(
                         $"Cluster '{clusterReference}' is not known. Add it first with 'kusto cluster add <name> <url> --auth wam --tenant <tenantId> --account <user@domain>'.");
 
+                var effective = LoginProfiles.GetEffectiveAuthentication(config, cluster);
+                var wamOverridesRequested = tenant is not null || account is not null;
+                if (ClusterAuthenticationModes.IsLogin(cluster.Authentication) ||
+                    (cluster.Authentication is null && !wamOverridesRequested && ClusterAuthenticationModes.IsLogin(effective)))
+                {
+                    if (wamOverridesRequested)
+                    {
+                        throw new UserFacingException(
+                            $"Cluster '{cluster.Name}' uses login '{effective!.Login}'. Bind only this cluster to another login with 'kusto cluster set-login {cluster.Name} <login>', " +
+                            $"or change the account of login '{effective.Login}' (and every cluster using it) with 'kusto auth login {effective.Login} --tenant <tenant> --account <user@domain>'.");
+                    }
+
+                    return await AuthCommands.LoginAsync(runtime, effective!.Login!, new LoginRequest(), setDefault: false, ct);
+                }
+
                 var resolvedAuthentication = ClusterAuthenticationParser.ResolveForLogin(cluster.Authentication, tenant, account);
                 var resolvedCluster = new ResolvedCluster(
                     cluster.Name,
@@ -435,6 +465,15 @@ public static class CommandFactory
                 var cluster = ClusterUtilities.FindKnownCluster(config, clusterReference) ??
                     throw new UserFacingException($"Cluster '{clusterReference}' is not known.");
 
+                var effective = LoginProfiles.GetEffectiveAuthentication(config, cluster);
+                if (ClusterAuthenticationModes.IsLogin(effective))
+                {
+                    var bound = AuthCommands.GetBoundClusters(config, effective!.Login!);
+                    throw new UserFacingException(
+                        $"Cluster '{cluster.Name}' uses login '{effective.Login}', which can be shared by other clusters ({(bound.Count == 0 ? "it's the default login" : string.Join(", ", bound))}). " +
+                        $"Sign out of it with 'kusto auth logout {effective.Login}', or bind this cluster to another login with 'kusto cluster set-login {cluster.Name} <login>'.");
+                }
+
                 if (!ClusterAuthenticationModes.IsWam(cluster.Authentication))
                 {
                     throw new UserFacingException($"Cluster '{cluster.Name}' is not configured for WAM authentication, so there is no sign-in to remove.");
@@ -455,14 +494,107 @@ public static class CommandFactory
             }, cancellationToken);
         });
 
+        var setLoginCommand = new Command(
+            "set-login",
+            "Bind a saved cluster to a named login (from 'kusto auth login'), or use --clear to return it to default authentication.")
+        {
+            clusterReferenceArgument
+        };
+        var setLoginNameArgument = new Argument<string?>("login")
+        {
+            Description = "Login name. Omit with --clear.",
+            Arity = ArgumentArity.ZeroOrOne
+        };
+        var setLoginClearOption = new Option<bool>("--clear")
+        {
+            Description = "Remove the cluster's own authentication so it uses the default login (if set) or the Azure credential chain."
+        };
+        setLoginCommand.Add(setLoginNameArgument);
+        setLoginCommand.Add(setLoginClearOption);
+        setLoginCommand.SetAction((parseResult, cancellationToken) =>
+        {
+            var format = parseResult.GetRequiredValue(formatOption);
+            var logLevel = parseResult.GetValue(logLevelOption);
+            var clusterReference = parseResult.GetRequiredValue(clusterReferenceArgument);
+            var loginName = parseResult.GetValue(setLoginNameArgument);
+            var clear = parseResult.GetValue(setLoginClearOption);
+
+            return CliRunner.RunAsync(format, logLevel, async (runtime, ct) =>
+            {
+                var config = await runtime.ConfigStore.LoadAsync(ct);
+                var cluster = ClusterUtilities.FindKnownCluster(config, clusterReference) ??
+                    throw new UserFacingException($"Cluster '{clusterReference}' is not known.");
+
+                string message;
+                if (clear && !string.IsNullOrWhiteSpace(loginName))
+                {
+                    throw new UserFacingException("Pass a login name or '--clear', not both.");
+                }
+
+                if (!clear && string.IsNullOrWhiteSpace(loginName))
+                {
+                    throw new UserFacingException("Pass a login name, or '--clear' to return the cluster to default authentication.");
+                }
+
+                if (clear)
+                {
+                    cluster.Authentication = null;
+                    message = config.DefaultLogin is null
+                        ? $"Cluster '{cluster.Name}' now uses default authentication (Azure credential chain)."
+                        : $"Cluster '{cluster.Name}' now uses the default login '{config.DefaultLogin}'.";
+                }
+                else
+                {
+                    var login = LoginProfiles.Require(config, loginName!);
+                    cluster.Authentication = new ClusterAuthentication
+                    {
+                        Mode = ClusterAuthenticationModes.Login,
+                        Login = login.Name
+                    };
+                    message = $"Cluster '{cluster.Name}' now uses login '{login.Name}'.";
+                }
+
+                await runtime.ConfigStore.SaveAsync(config, ct);
+                return new CliOutput { Message = message };
+            }, cancellationToken);
+        });
+
         clusterCommand.Add(listCommand);
         clusterCommand.Add(showCommand);
         clusterCommand.Add(addCommand);
         clusterCommand.Add(removeCommand);
         clusterCommand.Add(setDefaultCommand);
+        clusterCommand.Add(setLoginCommand);
         clusterCommand.Add(loginCommand);
         clusterCommand.Add(logoutCommand);
         return clusterCommand;
+    }
+
+    /// <summary>
+    /// Auth display for <c>cluster list/show</c>: the mode plus the account and tenant it signs in with. Clusters
+    /// without their own authentication show the default login when one is set.
+    /// </summary>
+    internal static (string Auth, string? Account, string? Tenant) DescribeAuthentication(KustoConfig config, KnownCluster cluster)
+    {
+        if (ClusterAuthenticationModes.IsWam(cluster.Authentication))
+        {
+            return (ClusterAuthenticationModes.Wam, cluster.Authentication!.Account, cluster.Authentication.TenantId);
+        }
+
+        var effective = LoginProfiles.GetEffectiveAuthentication(config, cluster);
+        if (ClusterAuthenticationModes.IsLogin(effective))
+        {
+            var login = LoginProfiles.Find(config, effective!.Login);
+            var display = ClusterAuthenticationModes.GetDisplayName(effective);
+            if (cluster.Authentication is null)
+            {
+                display += " (default)";
+            }
+
+            return (display, login?.Account, login?.TenantId);
+        }
+
+        return (ClusterAuthenticationModes.GetDisplayName(cluster.Authentication), null, null);
     }
 
     private static Command BuildDatabaseCommand(Option<string> formatOption, Option<string?> logLevelOption)

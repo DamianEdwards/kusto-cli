@@ -30,6 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/DamianEdwards/kusto-cli/install-scr
 - Render compatible `render` results as terminal charts with `--chart`, as Mermaid in markdown output, or as PNG images via `--output-chart`
 - Show optional query execution statistics with `--show-stats`
 - Basic public, US Government, and China cloud support for token audience selection and Web Explorer links
+- Named, CLI-managed sign-ins for many accounts and Entra tenants side by side (`auth login`/`list`/`default`), bound per cluster with `cluster add --login` or `cluster set-login`
 - Optional per-cluster Windows Account Manager (WAM) work-account sign-in for cross-tenant clusters (`cluster login`/`logout`, Windows-only, Azure Public Cloud)
 - Multiple output formats (`human`, `json`, `markdown`/`md`, plus query-only `csv`)
 - Saved notes scoped globally or to a cluster, database, or table (`notes`), with bounded listings, search, and inheritance into `show` commands
@@ -51,6 +52,36 @@ az login
 ```
 
 For sovereign clouds, set Azure CLI to the matching cloud before signing in (for example `az cloud set --name AzureUSGovernment` or `az cloud set --name AzureChinaCloud`). The CLI currently auto-selects Kusto token audiences and Web Explorer bases for public, US Government, and China cluster URLs.
+
+### Named logins (multiple accounts and tenants)
+
+`az login` keeps one active account, which gets in the way when clusters live in different Entra tenants or need different accounts. `kusto auth` signs in directly and keeps any number of named logins side by side. Each cluster uses the login it's bound to, so queries never depend on which account Azure CLI has selected.
+
+```powershell
+# Sign in once per account/tenant (opens a browser; --device-code for SSH/headless)
+kusto auth login contoso --tenant contoso.onmicrosoft.com
+kusto auth login fabrikam-guest --tenant 22222222-2222-2222-2222-222222222222 --account you@contoso.com
+
+# Bind clusters to logins
+kusto cluster add telemetry https://telemetry.westus.kusto.windows.net --login fabrikam-guest
+kusto cluster set-login help contoso
+
+# Optionally use a login for every cluster without its own authentication (including clusters passed by URL)
+kusto auth default contoso
+
+kusto auth list                 # account, tenant, signed-in state, bound clusters
+kusto auth logout contoso       # sign out but keep the login and its bindings
+kusto auth remove contoso       # delete a login (fails while clusters are bound to it)
+```
+
+Notes:
+
+- Sign-in uses Azure CLI's public client ID (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`), the same Microsoft first-party client `az login` and Azure Identity's interactive credentials use. It's preauthorized for Azure Data Explorer, so no app registration or admin consent is needed in each tenant. Tenant Conditional Access policies still apply.
+- `--tenant` accepts a tenant GUID, a tenant domain, or `organizations` (the default, which signs in to the account's home tenant). For guest access, use the resource tenant. The resolved tenant GUID and account are saved, and later sign-ins to the same login must use that account (pass `--account` to change it).
+- Logins are per cloud (`--cloud public|usgovernment|china`); a cluster in another cloud fails instead of sending a token there.
+- Query-time authentication is strictly silent. A missing or expired sign-in fails with `kusto auth login <name>` guidance and never falls back to another credential.
+- Tokens are kept in an OS-protected token cache owned by `kusto` (DPAPI on Windows, Keychain on macOS, libsecret on Linux), separate from Azure CLI's. Config holds only the login name, tenant, account, and cloud; sign-in records live under the config directory's `auth/logins` folder.
+- `cluster login <cluster>` signs in to the cluster's login. `cluster logout` doesn't sign out a shared login; use `kusto auth logout <name>`.
 
 ### Per-cluster WAM (work account) authentication — Windows only
 
@@ -457,11 +488,17 @@ For updates, start from an export of the **target** dashboard. Keep its original
 | `config` | Show configuration or set the prerelease update preference. | none | `--set include_prerelease_updates=true\|false`, global options |
 | `cluster list` | List configured clusters and defaults. | none | global options |
 | `cluster show <cluster>` | Show details for one known cluster. | `cluster` (name or URL) | global options |
-| `cluster add <name> <url>` | Add a cluster to local config. | `name`, `url` | `--use`, `--auth`, `--tenant`, `--account`, global options |
+| `cluster add <name> <url>` | Add a cluster to local config. | `name`, `url` | `--use`, `--auth`, `--tenant`, `--account`, `--login`, global options |
 | `cluster remove <cluster>` | Remove a known cluster and its default DB mapping. | `cluster` (name or URL) | global options |
 | `cluster set-default <cluster>` | Set the default cluster. | `cluster` (name or URL) | global options |
-| `cluster login <cluster>` | Sign in to a WAM-configured cluster and store its sign-in record (Windows only). | `cluster` (name or URL) | `--tenant`, `--account`, global options |
+| `cluster set-login <cluster> [<login>]` | Bind a saved cluster to a named login, or return it to default authentication. | `cluster` (name or URL), optional `login` | `--clear`, global options |
+| `cluster login <cluster>` | Sign in to a WAM-configured cluster and store its sign-in record (Windows only), or sign in to the cluster's named login. | `cluster` (name or URL) | `--tenant`, `--account` (WAM only), global options |
 | `cluster logout <cluster>` | Remove the stored sign-in for a WAM-configured cluster; the cluster stays configured. | `cluster` (name or URL) | global options |
+| `auth list` | List named logins with account, tenant, cloud, sign-in state, and bound clusters. Alias: `ls`. | none | global options |
+| `auth login <name>` | Create or refresh a named login by signing in (browser or device code). | `name` | `--tenant`, `--account`, `--cloud`, `--device-code`, `--default`, global options |
+| `auth logout <name>` | Sign out of a login; the login and its cluster bindings are kept. | `name` | global options |
+| `auth remove <name>` | Sign out of and delete a login that no cluster is bound to. Aliases: `rm`, `delete`. | `name` | global options |
+| `auth default [<name>]` | Show or set the login used by clusters without their own authentication. | optional `name` | `--clear`, global options |
 | `database list` | List databases in a cluster. | none | `--cluster`, `--filter`, `--take`, global options |
 | `database show <database>` | Show details for one database. | `database` | `--cluster`, global options |
 | `database set-default <database>` | Set default database for a cluster. | `database` | `--cluster`, global options |
@@ -501,9 +538,16 @@ For updates, start from an export of the **target** dashboard. Keep its original
 | `--force` | destructive `table` / `table notes` / `notes clear` / `notes purge` actions | Skip the confirmation prompt when clearing or purging. Alias: `-f`. |
 | `--force` | `dashboard delete` | Skip the dashboard deletion confirmation prompt. Alias: `-f`. |
 | `--use` | `cluster add` | Also set the added cluster as the active/default cluster. |
-| `--auth <default\|wam>` | `cluster add` | Authentication mode for the cluster. Default is `default` (`DefaultAzureCredential`). `wam` uses Windows broker sign-in and requires `--tenant` and `--account`. |
+| `--auth <default\|wam\|login>` | `cluster add` | Authentication mode for the cluster. Default is `default` (the default login when one is set, else `DefaultAzureCredential`). `wam` uses Windows broker sign-in and requires `--tenant` and `--account`. `login` uses a named login and requires `--login`. |
+| `--login <name>` | `cluster add` | Named login (from `auth login`) the cluster uses. Implies `--auth login`. |
 | `--tenant <tenantId>` | `cluster add`, `cluster login` | Entra tenant GUID to authenticate against. Required with `--auth wam`; on `cluster login` it sets/updates the saved tenant. |
+| `--tenant <tenant>` | `auth login` | Tenant GUID, tenant domain, or `organizations` (home tenant, the default for new logins). Use the resource tenant for guest access. |
 | `--account <user@domain>` | `cluster add`, `cluster login` | Work account UPN that sign-in is bound to. Required with `--auth wam`; on `cluster login` it sets/updates the saved account. |
+| `--account <user@domain>` | `auth login` | Account to sign in as; used as the sign-in hint and enforced on later sign-ins to the login. |
+| `--cloud <public\|usgovernment\|china>` | `auth login` | Azure cloud for the login. Default: `public`. |
+| `--device-code` | `auth login` | Sign in with a device code instead of a browser. |
+| `--default` | `auth login` | Also make the login the default for clusters without their own authentication. |
+| `--clear` | `auth default`, `cluster set-login` | Clear the default login, or return a cluster to default authentication. |
 | `--file <path>` | `query` | Read query text from file. Append `:<start>-<end>` to read an inclusive 1-based line range. Alias: `-f`. Cannot be combined with inline query argument. |
 | `--use <name[,name]>` | `query` | Prepend saved [KQL snippets](#saved-kql-snippets) resolved from the query's table, database, cluster, then global notes. Repeatable. Unknown names fail before the query is sent. |
 | `--kql`, `--name <name>` | `notes add` | Save a named KQL snippet for `query --use`. `--kql` on `notes list` lists only snippets. |

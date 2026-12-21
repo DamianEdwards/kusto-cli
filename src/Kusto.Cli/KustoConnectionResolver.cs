@@ -15,7 +15,7 @@ public sealed class KustoConnectionResolver : IKustoConnectionResolver
             return new ResolvedCluster(
                 knownDefault?.Name,
                 ClusterUtilities.NormalizeClusterUrl(config.DefaultClusterUrl),
-                knownDefault?.Authentication);
+                LoginProfiles.GetEffectiveAuthentication(config, knownDefault));
         }
 
         return ClusterUtilities.ResolveClusterReference(config, clusterReference);

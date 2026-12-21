@@ -662,7 +662,7 @@ public sealed class ContextManager(
                     Url = url,
                     IsDefault = string.Equals(url, defaultClusterUrl, StringComparison.OrdinalIgnoreCase),
                     DefaultDatabase = GetDefaultDatabase(config, url),
-                    Authentication = saved is null || ClusterAuthenticationModes.IsDefault(saved.Authentication) ? null : saved.Authentication!.Mode,
+                    Authentication = saved is null || ClusterAuthenticationModes.IsDefault(saved.Authentication) ? null : ClusterAuthenticationModes.GetDisplayName(saved.Authentication),
                     Notes = notes.Count(note => string.Equals(note.Scope.ClusterUrl, url, StringComparison.OrdinalIgnoreCase))
                 };
             })

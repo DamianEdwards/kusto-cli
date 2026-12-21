@@ -36,6 +36,14 @@ internal static class JwtTokenClaims
         }
     }
 
+    /// <summary>
+    /// Returns <c>true</c> when the token's <c>tid</c> claim matches <paramref name="expectedTenantId"/>, so a
+    /// token from the wrong tenant is never sent to a cluster.
+    /// </summary>
+    public static bool HasTenant(string accessToken, string expectedTenantId) =>
+        TryReadPayload(accessToken, out var tenantId, out _) &&
+        string.Equals(tenantId, expectedTenantId, StringComparison.OrdinalIgnoreCase);
+
     private static bool TryReadPayload(string accessToken, out string? tenantId, out string? audience)
     {
         tenantId = null;
