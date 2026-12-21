@@ -6,6 +6,9 @@ updates:
       - "/tests/Kusto.Cli.Tests"
     schedule:
       interval: "daily"
+    # Match nuget.config's 168-hour minimum publish age for version updates.
+    cooldown:
+      default-days: 7
     groups:
       nuget:
         patterns:
