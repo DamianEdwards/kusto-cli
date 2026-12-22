@@ -102,13 +102,14 @@ If several macOS jobs lose their runners in the same attempt, all failed jobs
 re-run instead.
 
 Each run gets at most two extra attempts, counting manual re-runs: a run
-already on its third attempt is left alone. The retry job re-runs the lost
-job, waits for that attempt to finish, and retries once more if the runner is
-lost again. It skips runs superseded by a newer run of the same workflow on
-the same branch: an older PR run would cancel the newer one through PR
-concurrency, and an older CI run would publish versions calculated from stale
-release state. The logic lives in `scripts/retry-macos-runner-loss.sh` and is
-covered by `scripts/Test-MacOSRunnerRetry.sh`.
+already on its third attempt is left alone. The retry job doesn't wait for the
+re-run; when the re-run finishes, its own `workflow_run` event triggers another
+check, which retries once more if the runner was lost again. It skips runs
+superseded by a newer run of the same workflow on the same branch: an older PR
+run would cancel the newer one through PR concurrency, and an older CI run
+would publish versions calculated from stale release state. The logic lives in
+`scripts/retry-macos-runner-loss.sh` and is covered by
+`scripts/Test-MacOSRunnerRetry.sh`.
 
 ### CI and promotable artifacts
 
