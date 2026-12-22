@@ -42,14 +42,9 @@ is_lost() {
 
 case "$method $path" in
     "GET repos/owner/repo/actions/runs/42")
-        if [[ -f "${MOCK_STATE}/in-progress" ]]; then
-            rm "${MOCK_STATE}/in-progress"
-            echo "{\"run_attempt\": ${attempt}, \"status\": \"in_progress\", \"conclusion\": null}"
-        else
-            conclusion=success
-            if is_lost "$attempt"; then conclusion=failure; fi
-            echo "{\"run_attempt\": ${attempt}, \"status\": \"completed\", \"conclusion\": \"${conclusion}\"}"
-        fi
+        conclusion=success
+        if is_lost "$attempt"; then conclusion=failure; fi
+        echo "{\"run_attempt\": ${attempt}, \"status\": \"completed\", \"conclusion\": \"${conclusion}\"}"
         ;;
     "GET repos/owner/repo/actions/workflows/7/runs")
         newer=''
@@ -94,7 +89,6 @@ case "$method $path" in
         ;;
     "POST repos/owner/repo/actions/jobs/"*"/rerun"|"POST repos/owner/repo/actions/runs/42/rerun-failed-jobs")
         echo $((attempt + 1)) > "${MOCK_STATE}/attempt"
-        touch "${MOCK_STATE}/in-progress"
         echo '{}'
         ;;
     *)
@@ -106,7 +100,7 @@ MOCK
 chmod +x "${temp_root}/bin/gh"
 
 export PATH="${temp_root}/bin:$PATH"
-export GITHUB_REPOSITORY=owner/repo RUN_ID=42 WORKFLOW_ID=7 HEAD_BRANCH=feature HEAD_REPOSITORY=owner/repo POLL_SECONDS=0
+export GITHUB_REPOSITORY=owner/repo RUN_ID=42 WORKFLOW_ID=7 HEAD_BRANCH=feature HEAD_REPOSITORY=owner/repo
 export MOCK_CALLS="${temp_root}/calls" MOCK_STATE="${temp_root}/state"
 export MOCK_LOST_ATTEMPTS MOCK_NEWER_RUN MOCK_SECOND_MAC_LOST MOCK_CANCEL
 
@@ -118,7 +112,6 @@ reset_mock() {
 run_retry() {
     : > "$MOCK_CALLS"
     echo "$1" > "${MOCK_STATE}/attempt"
-    rm -f "${MOCK_STATE}/in-progress"
     RUN_ATTEMPT="$2" bash "${ROOT_PATH}/scripts/retry-macos-runner-loss.sh" 2>&1
 }
 
@@ -129,14 +122,13 @@ reruns() {
 reset_mock
 output=$(run_retry 1 1) || fail "A lost macOS runner must be retried: $output"
 [[ "$(reruns)" == "POST repos/owner/repo/actions/jobs/111/rerun" ]] || fail "Expected only the lost job to be re-run once: $(reruns)"
-[[ "$output" == *"Waiting for run 42 attempt 2"* ]] || fail "Expected the retry to wait for attempt 2: $output"
-[[ "$(cat "${MOCK_STATE}/attempt")" == 2 ]] || fail "A successful retry must not be re-run again."
+[[ "$(tail -n 1 "$MOCK_CALLS")" == "POST repos/owner/repo/actions/jobs/111/rerun" ]] || fail "A retry must not wait for its result."
 
+# The retried attempt's own workflow_run event handles a second runner loss.
 MOCK_LOST_ATTEMPTS="1 2"
-output=$(run_retry 1 1) || fail "Repeated runner loss must be retried: $output"
-expected=$'POST repos/owner/repo/actions/jobs/111/rerun\nPOST repos/owner/repo/actions/jobs/121/rerun'
-[[ "$(reruns)" == "$expected" ]] || fail "Expected two job re-runs: $(reruns)"
-[[ "$(tail -n 1 "$MOCK_CALLS")" == "POST repos/owner/repo/actions/jobs/121/rerun" ]] || fail "The final retry must not wait for its result."
+output=$(run_retry 2 2) || fail "Repeated runner loss must be retried: $output"
+[[ "$(reruns)" == "POST repos/owner/repo/actions/jobs/121/rerun" ]] || fail "Expected attempt 2's lost job to be re-run: $(reruns)"
+[[ "$output" == *"attempt 3 of 3"* ]] || fail "Expected the second retry to be the last: $output"
 
 reset_mock
 MOCK_LOST_ATTEMPTS=3
@@ -156,8 +148,10 @@ output=$(run_retry 1 1) || fail "A superseded run must not fail: $output"
 [[ "$output" == *"supersedes"* ]] || fail "Expected a notice about the newer run: $output"
 
 reset_mock
+MOCK_LOST_ATTEMPTS="1 2"
 output=$(run_retry 2 1) || fail "An already re-run run must not fail: $output"
-[[ -z "$(reruns)" ]] || fail "A run that already moved on must not be re-run: $(reruns)"
+[[ -z "$(reruns)" ]] || fail "A stale event for an earlier attempt must not re-run: $(reruns)"
+[[ "$output" == *"already on attempt 2"* ]] || fail "Expected a notice about the newer attempt: $output"
 
 reset_mock
 MOCK_SECOND_MAC_LOST=true
