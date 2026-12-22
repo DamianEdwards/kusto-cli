@@ -218,6 +218,7 @@ jobs:
           artifacts-directory: './artifacts/dev/osx-x64'
           artifact-name: native-dev-osx-x64
           smoke-test: 'true'
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
       - name: Publish macOS ARM64 dev asset
         uses: ./.github/actions/publish-native
         with:
@@ -225,6 +226,7 @@ jobs:
           version: ${{ needs.version.outputs.dev_version }}
           artifacts-directory: './artifacts/dev/osx-arm64'
           artifact-name: native-dev-osx-arm64
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
       - name: Publish macOS x64 promotable asset
         uses: ./.github/actions/publish-native
         with:
@@ -233,6 +235,7 @@ jobs:
           artifacts-directory: './artifacts/promotable/osx-x64'
           artifact-name: native-promotable-osx-x64
           smoke-test: 'true'
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
       - name: Publish macOS ARM64 promotable asset
         uses: ./.github/actions/publish-native
         with:
@@ -240,6 +243,7 @@ jobs:
           version: ${{ needs.version.outputs.release_version }}
           artifacts-directory: './artifacts/promotable/osx-arm64'
           artifact-name: native-promotable-osx-arm64
+          app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
 
   bundle-dev:
     runs-on: ubuntu-latest
