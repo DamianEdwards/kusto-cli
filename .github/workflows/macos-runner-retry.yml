@@ -1,0 +1,41 @@
+name: Retry macOS runner loss
+
+# Hosted macOS runners are capacity constrained, so a queued macOS job is sometimes cancelled with
+# "The job was not acquired by Runner of type hosted even after multiple attempts". This re-runs just that job and
+# its dependents, at most twice per run. See docs/release-and-provenance.md.
+on:
+  workflow_run:
+    workflows: [PR, CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    # If a re-run triggers this workflow again, the new run waits here and then sees the run has moved on.
+    concurrency:
+      group: macos-runner-retry-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    steps:
+      # workflow_run checks out the default branch, never the code of the run being retried.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retry lost macOS runners
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: bash ./scripts/retry-macos-runner-loss.sh

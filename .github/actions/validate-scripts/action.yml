@@ -111,6 +111,11 @@ runs:
       shell: bash
       run: bash ./scripts/Test-DevRelease.sh
 
+    - name: Validate macOS runner retries
+      if: steps.changes.outputs.should-run == 'true'
+      shell: bash
+      run: bash ./scripts/Test-MacOSRunnerRetry.sh
+
     - name: Build C# file-based apps
       if: steps.changes.outputs.should-run == 'true'
       shell: bash

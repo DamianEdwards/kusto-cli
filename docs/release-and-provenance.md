@@ -90,6 +90,26 @@ The default-branch ruleset requires these checks:
 - `publish-aot (macos-latest, osx-arm64)`
 - `verify-artifacts`
 
+### macOS runner retries
+
+Hosted macOS runners are capacity constrained. A queued macOS job can be
+cancelled after about 15 minutes with the annotation "The job was not acquired
+by Runner of type hosted even after multiple attempts", which fails the PR or
+CI run. `.github/workflows/macos-runner-retry.yml` watches completed `PR` and
+`CI` runs and, when a cancelled macOS job carries that annotation, re-runs
+only that job and its dependents, so other failures in the run aren't retried.
+If several macOS jobs lose their runners in the same attempt, all failed jobs
+re-run instead.
+
+Each run gets at most two extra attempts, counting manual re-runs: a run
+already on its third attempt is left alone. The retry job re-runs the lost
+job, waits for that attempt to finish, and retries once more if the runner is
+lost again. It skips runs superseded by a newer run of the same workflow on
+the same branch: an older PR run would cancel the newer one through PR
+concurrency, and an older CI run would publish versions calculated from stale
+release state. The logic lives in `scripts/retry-macos-runner-loss.sh` and is
+covered by `scripts/Test-MacOSRunnerRetry.sh`.
+
 ### CI and promotable artifacts
 
 `.github/workflows/ci.yml` runs on pushes to `main` and can also be dispatched
