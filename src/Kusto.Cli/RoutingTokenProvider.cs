@@ -14,24 +14,46 @@ public sealed class RoutingTokenProvider(ITokenProvider defaultProvider, ITokenP
     private readonly ITokenProvider _wamProvider = wamProvider;
     private readonly ITokenProvider? _loginProvider = loginProvider;
 
-    public Task<string> GetTokenAsync(ResolvedCluster cluster, CancellationToken cancellationToken)
+    public async Task<string> GetTokenAsync(ResolvedCluster cluster, CancellationToken cancellationToken)
     {
-        if (ClusterAuthenticationModes.IsWam(cluster.Authentication))
+        var mode = ClusterAuthenticationModes.IsWam(cluster.Authentication) ? "wam"
+            : ClusterAuthenticationModes.IsLogin(cluster.Authentication) && _loginProvider is not null ? "login"
+            : ClusterAuthenticationModes.IsDefault(cluster.Authentication) ? "default"
+            : null;
+        if (mode is null)
         {
-            return _wamProvider.GetTokenAsync(cluster, cancellationToken);
+            throw new UserFacingException(
+                $"Cluster '{cluster.Name ?? cluster.Url}' has unsupported authentication mode '{cluster.Authentication.Mode}'.");
         }
 
-        if (ClusterAuthenticationModes.IsLogin(cluster.Authentication) && _loginProvider is not null)
+        using var activity = KustoInstrumentation.ActivitySource.StartActivity("kusto auth token");
+        activity?.SetTag("kusto.auth.mode", mode);
+        activity?.SetTag("server.address", Uri.TryCreate(cluster.Url, UriKind.Absolute, out var clusterUri) ? clusterUri.Host : null);
+        var startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        var outcome = "failure";
+        try
         {
-            return _loginProvider.GetTokenAsync(cluster, cancellationToken);
+            var provider = mode switch
+            {
+                "wam" => _wamProvider,
+                "login" => _loginProvider!,
+                _ => _defaultProvider
+            };
+            var token = await provider.GetTokenAsync(cluster, cancellationToken);
+            outcome = "success";
+            return token;
         }
-
-        if (ClusterAuthenticationModes.IsDefault(cluster.Authentication))
+        catch (Exception ex)
         {
-            return _defaultProvider.GetTokenAsync(cluster, cancellationToken);
+            activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
         }
-
-        throw new UserFacingException(
-            $"Cluster '{cluster.Name ?? cluster.Url}' has unsupported authentication mode '{cluster.Authentication.Mode}'.");
+        finally
+        {
+            KustoInstrumentation.TokenDuration.Record(
+                System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds,
+                new KeyValuePair<string, object?>("kusto.auth.mode", mode),
+                new KeyValuePair<string, object?>("kusto.auth.outcome", outcome));
+        }
     }
 }

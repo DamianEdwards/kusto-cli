@@ -9,6 +9,10 @@ internal static class AppIdentity
     public const string DisableSelfUpdatesEnvVar = "KUSTO_DISABLE_SELF_UPDATES";
     public const string UpdateSourceEnvVar = "KUSTO_UPDATE_SOURCE";
     public const string UpdateRepositoryEnvVar = "KUSTO_UPDATE_REPOSITORY";
+    public const string TelemetryOptOutEnvVar = "KUSTO_CLI_TELEMETRY_OPT_OUT";
+    public const string DoNotTrackEnvVar = "DO_NOT_TRACK";
+    public const string TelemetrySendIntervalEnvVar = "KUSTO_CLI_TELEMETRY_SEND_INTERVAL_MINUTES";
+    public const string PrivacyPolicyUrl = "https://github.com/DamianEdwards/kusto-cli/blob/main/PRIVACY.md";
 
     public static string GetExecutableFileName()
         => OperatingSystem.IsWindows() ? $"{CommandName}.exe" : CommandName;

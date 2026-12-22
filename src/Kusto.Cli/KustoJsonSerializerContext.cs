@@ -55,6 +55,9 @@ namespace Kusto.Cli;
 [JsonSerializable(typeof(UpdateState))]
 [JsonSerializable(typeof(HintState))]
 [JsonSerializable(typeof(PayloadManifest))]
+[JsonSerializable(typeof(QueuedUsageEvent))]
+[JsonSerializable(typeof(TelemetrySessionState))]
+[JsonSerializable(typeof(TelemetryClassificationState))]
 internal sealed partial class KustoJsonSerializerContext : JsonSerializerContext
 {
 }

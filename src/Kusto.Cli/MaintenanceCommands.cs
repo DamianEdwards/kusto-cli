@@ -154,8 +154,16 @@ internal static class MaintenanceCommands
             var background = parseResult.GetValue(backgroundOption);
             var requestedLogLevel = background ? null : CliRunner.ParseLogLevelToken(
                 parseResult.GetValue(logLevelOption));
-            using var loggerFactory = LoggingFactoryBuilder.Create(requestedLogLevel);
+            var telemetry = CliTelemetry.Current;
+            if (!background)
+            {
+                telemetry.BeginTrackedCommand();
+            }
+
+            using var loggerFactory = LoggingFactoryBuilder.Create(requestedLogLevel, configure: telemetry.ConfigureLogging);
+            telemetry.UseLogger(loggerFactory);
             var logger = loggerFactory.CreateLogger("Update");
+            var outcome = CommandOutcomes.Success;
             try
             {
                 if (background && !parseResult.GetValue(checkOption))
@@ -198,12 +206,16 @@ internal static class MaintenanceCommands
                     Console.Out.WriteLine("Checking for updates...");
                 }
 
+                using var checkActivity = KustoInstrumentation.ActivitySource.StartActivity("kusto update check");
+                checkActivity?.SetTag("kusto.update.background", background);
                 var update = parseResult.GetValue(dryRunOption) && !background
                     ? await service.CheckForUpdateAsync(allowPreRelease, stableOnly, timeout.Token)
                     : await cache.CheckAsync(
                         ct => service.CheckForUpdateAsync(allowPreRelease, stableOnly, ct),
                         background,
                         timeout.Token);
+                checkActivity?.SetTag("kusto.update.available", update is not null);
+                checkActivity?.Dispose();
                 if (background)
                 {
                     return 0;
@@ -252,12 +264,21 @@ internal static class MaintenanceCommands
             }
             catch (Exception ex)
             {
+                outcome = ErrorMapper.Categorize(ex, cancellationToken.IsCancellationRequested);
                 logger.LogError(ex, "Update command failed");
                 if (!background)
                 {
                     Console.Error.WriteLine($"kusto: {ErrorMapper.Map(ex)}");
                 }
                 return 1;
+            }
+            finally
+            {
+                if (!background)
+                {
+                    // Don't start the background sender from the old binary while an update may be replacing it.
+                    telemetry.CommandCompleted(loggerFactory, outcome, allowBackgroundSend: false);
+                }
             }
         });
 

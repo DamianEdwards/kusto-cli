@@ -18,6 +18,10 @@ inputs:
     description: Whether the runner can execute this RID's packaged binary.
     required: false
     default: 'false'
+  app-insights-connection-string:
+    description: Application Insights connection string to embed for usage telemetry. Empty builds never collect usage telemetry.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -32,6 +36,8 @@ runs:
 
     - name: Publish native asset
       shell: pwsh
+      env:
+        KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING: ${{ inputs.app-insights-connection-string }}
       run: ./scripts/Publish-NativeAsset.ps1 -RuntimeIdentifier '${{ inputs.runtime-identifier }}' -Version '${{ inputs.version }}' -ArtifactsDirectory '${{ inputs.artifacts-directory }}'
 
     - name: Smoke-test packaged archive

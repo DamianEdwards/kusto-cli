@@ -37,7 +37,8 @@ public static class CommandFactory
             BuildTableCommand(formatOption, logLevelOption),
             NotesCommands.Create(formatOption, logLevelOption),
             BuildQueryCommand(formatOption, logLevelOption),
-            BuildDiagnosticsCommand()
+            BuildDiagnosticsCommand(),
+            TelemetryCommands.Create()
         };
         return root;
     }

@@ -16,6 +16,8 @@ public sealed class TestIsolationTests
         AssertIsolated(AppPaths.GetUpdateStatePath());
         AssertIsolated(AppPaths.GetUpdateLockPath());
         AssertIsolated(AppPaths.GetUpdateCheckPath());
+        AssertIsolated(AppPaths.GetTelemetryIdPath());
+        AssertIsolated(AppPaths.GetTelemetryDirectory());
         AssertIsolated(FileConfigStore.ResolveConfigPath());
         AssertIsolated(FileConfigStore.ResolveConfigDirectory(null));
         AssertIsolated(resolver.ResolveCacheDirectory(new KustoConfig()));

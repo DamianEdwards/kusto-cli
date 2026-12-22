@@ -3,4 +3,9 @@ using Kusto.Cli;
 
 var rootCommand = CommandFactory.CreateRootCommand();
 var configuration = new ParserConfiguration();
-return await rootCommand.Parse(args, configuration).InvokeAsync();
+var parseResult = rootCommand.Parse(args, configuration);
+using var telemetry = CliTelemetry.Start(parseResult);
+CliTelemetry.Current = telemetry;
+var exitCode = await parseResult.InvokeAsync();
+telemetry.SetExitCode(exitCode);
+return exitCode;
