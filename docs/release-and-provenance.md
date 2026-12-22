@@ -101,10 +101,12 @@ only that job and its dependents, so other failures in the run aren't retried.
 If several macOS jobs lose their runners in the same attempt, all failed jobs
 re-run instead.
 
-Each run gets at most two extra attempts, counting manual re-runs: a run
-already on its third attempt is left alone. The retry job doesn't wait for the
+Each run gets at most four extra attempts, counting manual re-runs: a run
+already on its fifth attempt gets a warning to re-run it manually instead.
+Because a lost runner already spends about 15 minutes in the queue, that gives
+macOS capacity roughly an hour to recover. The retry job doesn't wait for the
 re-run; when the re-run finishes, its own `workflow_run` event triggers another
-check, which retries once more if the runner was lost again. It skips runs
+check, which retries again if the runner was lost again. It skips runs
 superseded by a newer run of the same workflow on the same branch: an older PR
 run would cancel the newer one through PR concurrency, and an older CI run
 would publish versions calculated from stale release state. The logic lives in
@@ -128,8 +130,10 @@ It:
 6. Publishes a versioned public Dev release.
 7. Advances `release-state` only after both bundles succeed.
 
-After the tests pass, one macOS runner publishes both macOS architectures for
-both channels. Each channel still uploads separate artifacts for each RID.
+After the Linux and Windows tests pass, one macOS runner runs the macOS tests
+and then publishes both macOS architectures for both channels, so each CI run
+acquires a single Mac. Each channel still uploads separate artifacts for each
+RID.
 
 CI, `bump-version.yml`, and `release.yml` use the same `release-state`
 concurrency group with `queue: max`. This serializes every state writer without

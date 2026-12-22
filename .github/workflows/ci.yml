@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -202,14 +202,38 @@ jobs:
           smoke-test: ${{ matrix.smoke }}
           app-insights-connection-string: ${{ vars.KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING }}
 
+  # macOS tests run here so each CI run acquires a single (capacity-constrained) Mac.
   publish-macos:
     needs: [version, build, test, validate-scripts]
     runs-on: macos-latest
     permissions:
       contents: read
+      checks: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build
+        uses: ./.github/actions/build
+        with:
+          version: ${{ needs.version.outputs.dev_version }}
+      - name: Test
+        run: dotnet test kusto.slnx --configuration Release --no-build --nologo --tl:off --logger "trx;LogFileName=test-results.trx" --logger "html;LogFileName=test-results.html" --results-directory ./test-results
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-results-macos-latest
+          path: |
+            ./test-results/*.trx
+            ./test-results/*.html
+          retention-days: 30
+      - name: Publish test results
+        if: always()
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525
+        with:
+          name: Test Results (macos-latest)
+          path: ./test-results/*.trx
+          reporter: dotnet-trx
       - name: Publish macOS x64 dev asset
         uses: ./.github/actions/publish-native
         with:

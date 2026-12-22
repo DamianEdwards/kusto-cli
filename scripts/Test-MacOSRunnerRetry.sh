@@ -128,12 +128,12 @@ output=$(run_retry 1 1) || fail "A lost macOS runner must be retried: $output"
 MOCK_LOST_ATTEMPTS="1 2"
 output=$(run_retry 2 2) || fail "Repeated runner loss must be retried: $output"
 [[ "$(reruns)" == "POST repos/owner/repo/actions/jobs/121/rerun" ]] || fail "Expected attempt 2's lost job to be re-run: $(reruns)"
-[[ "$output" == *"attempt 3 of 3"* ]] || fail "Expected the second retry to be the last: $output"
+[[ "$output" == *"attempt 3 of 5"* ]] || fail "Expected a second retry within the five-attempt cap: $output"
 
 reset_mock
-MOCK_LOST_ATTEMPTS=3
-output=$(run_retry 3 3) || fail "Reaching the retry limit must not fail: $output"
-[[ -z "$(reruns)" ]] || fail "Attempt 3 must not be re-run: $(reruns)"
+MOCK_LOST_ATTEMPTS=5
+output=$(run_retry 5 5) || fail "Reaching the retry limit must not fail: $output"
+[[ -z "$(reruns)" ]] || fail "Attempt 5 must not be re-run: $(reruns)"
 [[ "$output" == *"retry limit"* ]] || fail "Expected a retry limit warning: $output"
 
 reset_mock

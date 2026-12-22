@@ -2,7 +2,7 @@ name: Retry macOS runner loss
 
 # Hosted macOS runners are capacity constrained, so a queued macOS job is sometimes cancelled with
 # "The job was not acquired by Runner of type hosted even after multiple attempts". This re-runs just that job and
-# its dependents, at most twice per run. See docs/release-and-provenance.md.
+# its dependents, up to four times per run (five attempts in total). See docs/release-and-provenance.md.
 on:
   workflow_run:
     workflows: [PR, CI]
@@ -12,7 +12,8 @@ permissions: {}
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    # The script enforces the attempt cap so a capped run still gets a "re-run it manually" warning.
+    if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

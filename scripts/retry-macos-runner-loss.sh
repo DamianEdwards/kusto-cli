@@ -6,7 +6,7 @@
 set -euo pipefail
 
 : "${GITHUB_REPOSITORY:?}" "${RUN_ID:?}" "${RUN_ATTEMPT:?}" "${WORKFLOW_ID:?}" "${HEAD_BRANCH:?}" "${HEAD_REPOSITORY:?}"
-MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-5}"
 RUNNER_LOST_MESSAGE='was not acquired by Runner'
 
 repo_api="repos/${GITHUB_REPOSITORY}"
