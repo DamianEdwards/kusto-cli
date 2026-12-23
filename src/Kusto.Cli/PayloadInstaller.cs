@@ -600,6 +600,9 @@ internal static class PayloadInstaller
                 $message += " Some previous files could not be restored; they are in '$BackupDirectory'."
             }
 
+            # Every update stages a fresh copy of the payload, so a retry never uses this one.
+            Remove-Item -LiteralPath $StagedDirectory -Recurse -Force -ErrorAction SilentlyContinue
+
             if (Test-Path -LiteralPath $StatePath)
             {
                 $state = Get-Content -Path $StatePath -Raw | ConvertFrom-Json

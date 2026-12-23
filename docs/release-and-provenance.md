@@ -337,7 +337,8 @@ staging. It performs a manifest-managed file transaction:
   install removes it.
 - Any failure restores the previous payload. On Windows, if a file can't be
   restored, the failure is still recorded and the unrestored files stay in the
-  backup.
+  backup. The Windows helper also deletes the staged copy, since every update
+  stages a fresh one.
 - Files that earlier releases installed but no longer ship (Hex1b's
   pseudo-terminal host) are removed even when no manifest lists them.
 - An installation that never records a result (for example because the

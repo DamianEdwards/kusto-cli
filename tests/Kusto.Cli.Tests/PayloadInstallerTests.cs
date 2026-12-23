@@ -150,6 +150,7 @@ public sealed class PayloadInstallerTests(PayloadInstallerTests.FakeKustoExecuta
             File.ReadAllText(Path.Combine(fixture.InstallDirectory, "payload-manifest.json")));
         Assert.False(File.Exists(Path.Combine(fixture.InstallDirectory, "LICENSE")));
         Assert.False(Directory.Exists(fixture.BackupDirectory));
+        Assert.False(Directory.Exists(fixture.StagedDirectory));
         var state = fixture.LoadState();
         Assert.Equal(UpdateStatus.Failed, state.Status);
         Assert.False(string.IsNullOrWhiteSpace(state.ErrorMessage));
