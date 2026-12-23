@@ -998,8 +998,9 @@ Release assets are intentionally shaped for stable download URLs and easy platfo
 - Windows: zip archives such as `kusto-win-x64.zip`
 - Linux/macOS: tarballs such as `kusto-linux-x64.tar.gz`
 - Archive contents: `kusto[.exe]`, required SkiaSharp/HarfBuzzSharp native sidecars (plus the MSAL runtime where the platform has one, and Hex1b's terminal interop library on Linux/macOS), license/notices, and `payload-manifest.json`
+- macOS debug symbols: a `kusto.dSYM` bundle published separately as `kusto-osx-x64-symbols.tar.gz` / `kusto-osx-arm64-symbols.tar.gz`, so installs don't carry it
 - Bundles always include `checksums.txt` and `release-metadata.json`
-- `release.yml` signs every Windows executable payload, regenerates hashes/metadata, and attests all final archives before publishing
+- `release.yml` signs every Windows executable payload, regenerates hashes/metadata, and attests all final archives (including the symbol archives) before publishing
 
 If you want to generate the same release-shaped outputs locally, use the helper scripts instead of calling `dotnet publish` directly:
 

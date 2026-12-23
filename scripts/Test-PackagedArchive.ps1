@@ -8,6 +8,8 @@
 #      valid PNG via the hidden `_diag chart-self-test` command. This catches
 #      DllNotFoundException-class failures that succeeded against the build
 #      output but explode when run from the archive payload.
+#   4. The payload carries no debug symbols. macOS symbols must instead be in
+#      the separate kusto-<rid>-symbols.tar.gz asset named by the metadata.
 #
 # The test does not need network access, Kusto auth, or a live cluster — it
 # exercises the same SkiaSharp/HarfBuzz native loading path that real chart
@@ -106,6 +108,52 @@ try
     }
 
     Write-Host "Required payload files present: $($requiredNames -join ', ')" -ForegroundColor Green
+
+    $payloadSymbolFiles = @(
+        Get-ChildItem -Path $expandRoot -File -Recurse |
+            ForEach-Object { [System.IO.Path]::GetRelativePath($expandRoot, $_.FullName).Replace('\', '/') } |
+            Where-Object { $_ -match '(^|/)[^/]+\.dSYM/' -or $_ -match '\.(pdb|dbg|dwarf)$' }
+    )
+    if ($payloadSymbolFiles.Count -gt 0)
+    {
+        throw "Expanded archive contains debug symbols, which must not be installed: $($payloadSymbolFiles -join ', ')."
+    }
+
+    if ($platform -eq 'osx')
+    {
+        $assetMetadataPath = Join-Path $artifactsDirectory "kusto-$RuntimeIdentifier.json"
+        $assetMetadata = Get-Content -Path $assetMetadataPath -Raw | ConvertFrom-Json
+        $symbolsAssetName = "kusto-$RuntimeIdentifier-symbols.tar.gz"
+        if ($assetMetadata.symbolsAssetName -ne $symbolsAssetName)
+        {
+            throw "'$assetMetadataPath' must name symbols asset '$symbolsAssetName', not '$($assetMetadata.symbolsAssetName)'."
+        }
+
+        $symbolsPath = Join-Path $artifactsDirectory $symbolsAssetName
+        if (-not (Test-Path $symbolsPath))
+        {
+            throw "Expected symbols archive '$symbolsPath' was not produced."
+        }
+
+        $symbolsHash = (Get-FileHash $symbolsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($symbolsHash -ne $assetMetadata.symbolsSha256)
+        {
+            throw "'$symbolsAssetName' has SHA256 '$symbolsHash', but '$assetMetadataPath' records '$($assetMetadata.symbolsSha256)'."
+        }
+
+        $symbolsEntries = @(& tar -tzf $symbolsPath)
+        if ($LASTEXITCODE -ne 0)
+        {
+            throw "Failed to list symbols archive '$symbolsPath'."
+        }
+        $dwarfEntry = "$binaryName.dSYM/Contents/Resources/DWARF/$binaryName"
+        if (-not ($symbolsEntries | Where-Object { $_ -eq $dwarfEntry -or $_ -eq "./$dwarfEntry" }))
+        {
+            throw "Symbols archive '$symbolsAssetName' does not contain '$dwarfEntry'."
+        }
+
+        Write-Host "Debug symbols are in '$symbolsAssetName', not the payload." -ForegroundColor Green
+    }
 
     $manifestName = 'payload-manifest.json'
     $manifestPath = Join-Path $expandRoot $manifestName

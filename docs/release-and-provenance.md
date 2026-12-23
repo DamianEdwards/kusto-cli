@@ -69,9 +69,12 @@ when dispatching `publish-release.yml`.
 - change-aware PowerShell, shell, and C# file-app validation
 - the solution build and Linux x64 NativeAOT validation
 - tests on Windows, Linux, and macOS
-- NativeAOT validation on Windows x64, Linux ARM64, and macOS ARM64
+- NativeAOT validation on Windows x64 and Linux ARM64
+- a macOS ARM64 packaged-archive check: `Test-PackagedArchive.ps1` publishes
+  the release archive, verifies its contents (including that debug symbols are
+  in the separate symbols archive), and runs `_diag chart-self-test` from it
 
-macOS tests and NativeAOT validation share one runner. The existing macOS
+macOS tests and the packaged-archive check share one runner. The existing macOS
 publish check reports the combined job's result without acquiring another Mac.
 Dependabot PRs whose changes are entirely under `.github/actions/` or
 `.github/workflows/` skip macOS validation; their Linux and Windows checks
@@ -182,7 +185,8 @@ publication:
 3. The workflow verifies every signature and signer issuer chain.
 4. Signed Windows archives replace their unsigned CI equivalents.
 5. Checksums and release metadata are regenerated.
-6. `actions/attest` creates tag-bound attestations for all six final archives.
+6. `actions/attest` creates tag-bound attestations for all six final archives
+   and the macOS symbol archives.
 7. The action's uncompressed JSONL bundle is published as
    `attestations.jsonl` for portable offline verification.
 8. GitHub generates release notes from `.github/release.yml`.
@@ -206,10 +210,20 @@ Each Dev or official release contains:
 - `kusto-linux-arm64.tar.gz`
 - `kusto-osx-x64.tar.gz`
 - `kusto-osx-arm64.tar.gz`
+- `kusto-osx-x64-symbols.tar.gz`
+- `kusto-osx-arm64-symbols.tar.gz`
 - `checksums.txt`
 - `release-metadata.json`
 
 Official releases also contain `attestations.jsonl`.
+
+Debug symbols are not part of any payload. NativeAOT writes macOS debug
+information to a `kusto.dSYM` bundle (over 100 MB), which is published as
+`kusto-osx-<arch>-symbols.tar.gz` so crashes can be symbolicated without every
+install carrying it. Extract it next to `kusto`, or point `lldb` or `atos` at
+it. `checksums.txt` lists it, and `release-metadata.json` lists it under
+`symbols` rather than `assets`, so installers and self-update never select it.
+Windows `.pdb` and Linux `.dbg` files are not published.
 
 Each archive contains:
 
@@ -551,6 +565,7 @@ Release support is implemented by:
 - `scripts/Publish-NativeAsset.ps1`
 - `scripts/merge-release-bundle.cs`
 - `scripts/update-release-bundle-metadata.cs`
+- `scripts/Test-ReleaseBundle.ps1` (covers the two bundle scripts above)
 - `scripts/expand-windows-release-assets.cs`
 - `scripts/compress-windows-release-assets.cs`
 - `scripts/write-install-scripts-manifest.cs`

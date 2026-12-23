@@ -242,11 +242,17 @@ try
     # Copy the entire publish payload (not just the binary) so native sidecars
     # required by SkiaSharp/HarfBuzz at runtime are included in the release
     # archive. Skip debug symbols and IDE/build artifacts that aren't needed
-    # at runtime — these would only inflate the archive.
+    # at runtime — these would only inflate the archive. macOS debug symbols
+    # are a kusto.dSYM directory, which is published as its own asset below.
     $excludePatterns = @('*.pdb', '*.xml', '*.deps.json.map', '*.dbg', '*.dwarf')
     $payloadFiles = Get-ChildItem -Path $publishDirectory -File -Recurse |
         Where-Object {
             $relative = $_.FullName.Substring($publishDirectory.Length).TrimStart('\','/')
+            if ($relative -match '(^|[\\/])[^\\/]+\.dSYM[\\/]')
+            {
+                return $false
+            }
+
             foreach ($pattern in $excludePatterns)
             {
                 if ($_.Name -like $pattern) { return $false }
@@ -336,6 +342,33 @@ try
     $hashPath = Join-Path $artifactsDirectory ($assetName + '.sha256')
     "$hash  $assetName" | Set-Content -Path $hashPath -NoNewline
 
+    # Installs don't need the macOS debug symbols (over 100 MB), but crash reports need them to be symbolicated.
+    $symbolsAssetName = $null
+    $symbolsHash = $null
+    if ($platform -eq 'osx')
+    {
+        $symbolsDirectoryName = "$binaryName.dSYM"
+        if (-not (Test-Path -LiteralPath (Join-Path $publishDirectory $symbolsDirectoryName) -PathType Container))
+        {
+            throw "Published debug symbols '$symbolsDirectoryName' were not found for runtime '$RuntimeIdentifier'."
+        }
+
+        $symbolsAssetName = "kusto-$RuntimeIdentifier-symbols.tar.gz"
+        $symbolsPath = Join-Path $artifactsDirectory $symbolsAssetName
+        if (Test-Path $symbolsPath)
+        {
+            Remove-Item $symbolsPath -Force
+        }
+
+        tar -czf $symbolsPath -C $publishDirectory $symbolsDirectoryName
+        if ($LASTEXITCODE -ne 0)
+        {
+            throw "Failed to create symbols archive '$symbolsPath'."
+        }
+
+        $symbolsHash = (Get-FileHash $symbolsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+
     $metadata = [ordered]@{
         version = $Version
         runtimeIdentifier = $RuntimeIdentifier
@@ -346,6 +379,8 @@ try
         commandName = 'kusto'
         sha256 = $hash
         sourceCommit = if ([string]::IsNullOrWhiteSpace($env:GITHUB_SHA)) { $null } else { $env:GITHUB_SHA }
+        symbolsAssetName = $symbolsAssetName
+        symbolsSha256 = $symbolsHash
     }
 
     $metadataPath = Join-Path $artifactsDirectory ("kusto-$RuntimeIdentifier.json")
