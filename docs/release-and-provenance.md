@@ -363,6 +363,14 @@ staging. It performs a manifest-managed file transaction:
   restored, the failure is still recorded and the unrestored files stay in the
   backup. The Windows helper also deletes the staged copy, since every update
   stages a fresh one.
+- Because `kusto update` exits before the Windows helper runs, the helper
+  writes its outcome (`success`, the target `version`, and on failure an
+  `error` that names the file it couldn't replace) to `update-result.json` in
+  the Kusto home directory. Starting an install discards the previous result,
+  and the next command that checks for updates reads and deletes the file. A
+  failure is printed once to stderr in place of that run's update reminder; a
+  success, an unreadable file, or a failure for a version that is already
+  installed prints nothing. Nothing retries automatically.
 - Files that earlier releases installed but no longer ship (Hex1b's
   pseudo-terminal host) are removed even when no manifest lists them.
 - An installation that never records a result (for example because the

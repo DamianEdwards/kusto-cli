@@ -119,7 +119,9 @@ public sealed class PayloadInstallerTests(PayloadInstallerTests.FakeKustoExecuta
         Assert.False(Directory.Exists(staleBackup));
         Assert.False(File.Exists(fixture.StatePath));
         Assert.False(File.Exists(fixture.CheckPath));
-        Assert.True(fixture.ReadResult().GetProperty("success").GetBoolean());
+        var result = fixture.ReadResult();
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal("2.0.0", result.GetProperty("version").GetString());
     }
 
     [Fact]
@@ -155,7 +157,50 @@ public sealed class PayloadInstallerTests(PayloadInstallerTests.FakeKustoExecuta
         Assert.Equal(UpdateStatus.Failed, state.Status);
         Assert.False(string.IsNullOrWhiteSpace(state.ErrorMessage));
         Assert.DoesNotContain("could not be restored", state.ErrorMessage, StringComparison.Ordinal);
-        Assert.False(fixture.ReadResult().GetProperty("success").GetBoolean());
+        var result = fixture.ReadResult();
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal("2.0.0", result.GetProperty("version").GetString());
+        Assert.Equal(state.ErrorMessage, result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task WindowsInstall_ReportsWhichFileCouldNotBeReplaced()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = new WindowsInstallFixture();
+        var oldKusto = fakeKusto.Create("old");
+        fixture.WritePayload(
+            fixture.InstallDirectory,
+            ("kusto.exe", oldKusto),
+            ("THIRD-PARTY-NOTICES.md", "old notices"u8.ToArray()));
+        fixture.WritePayload(
+            fixture.StagedDirectory,
+            ("kusto.exe", fakeKusto.Create("new")),
+            ("THIRD-PARTY-NOTICES.md", "new notices"u8.ToArray()));
+        // Without delete sharing, Windows blocks renaming the file as well as deleting it.
+        using var held = new FileStream(
+            Path.Combine(fixture.InstallDirectory, "THIRD-PARTY-NOTICES.md"),
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+
+        Assert.Equal(1, await fixture.InstallAsync());
+
+        var result = fixture.ReadResult();
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal("2.0.0", result.GetProperty("version").GetString());
+        var error = result.GetProperty("error").GetString();
+        Assert.Contains("'THIRD-PARTY-NOTICES.md'", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Exception calling", error, StringComparison.Ordinal);
+        Assert.Equal(oldKusto, File.ReadAllBytes(Path.Combine(fixture.InstallDirectory, "kusto.exe")));
+        Assert.Equal(
+            "old notices",
+            File.ReadAllText(Path.Combine(fixture.InstallDirectory, "THIRD-PARTY-NOTICES.md")));
+        Assert.False(Directory.Exists(fixture.StagedDirectory));
     }
 
     private static void WriteFile(string directory, string name, string content)

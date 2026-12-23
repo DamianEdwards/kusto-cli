@@ -142,7 +142,7 @@ internal static class PayloadInstaller
             state,
             stateStore,
             Environment.ProcessId,
-            Path.Combine(AppPaths.GetAppHomeDirectory(), "update-result.json"),
+            AppPaths.GetUpdateResultPath(),
             AppPaths.GetUpdateCheckPath());
 
     internal static Process StartWindowsInstall(
@@ -164,6 +164,7 @@ internal static class PayloadInstaller
             $"kusto-update-{Guid.NewGuid():N}.ps1");
         Directory.CreateDirectory(Path.GetDirectoryName(resultPath)!);
         File.WriteAllText(helperPath, WindowsUpdateScript);
+        DetachedInstallResultStore.Discard(resultPath);
 
         state.Status = UpdateStatus.Installing;
         state.LastAttemptTime = DateTimeOffset.UtcNow;
@@ -201,6 +202,11 @@ internal static class PayloadInstaller
         startInfo.ArgumentList.Add(resultPath);
         startInfo.ArgumentList.Add("-CheckPath");
         startInfo.ArgumentList.Add(checkPath);
+        if (!string.IsNullOrWhiteSpace(state.AvailableVersion))
+        {
+            startInfo.ArgumentList.Add("-AvailableVersion");
+            startInfo.ArgumentList.Add(state.AvailableVersion);
+        }
 
         return Process.Start(startInfo)
             ?? throw new UserFacingException(
@@ -404,7 +410,8 @@ internal static class PayloadInstaller
             [Parameter(Mandatory)][string]$StatePath,
             [Parameter(Mandatory)][string]$LockPath,
             [Parameter(Mandatory)][string]$ResultPath,
-            [Parameter(Mandatory)][string]$CheckPath
+            [Parameter(Mandatory)][string]$CheckPath,
+            [string]$AvailableVersion = ''
         )
 
         $ErrorActionPreference = 'Stop'
@@ -438,7 +445,17 @@ internal static class PayloadInstaller
         function Move-PayloadFile([string]$Source, [string]$Destination)
         {
             New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
-            [System.IO.File]::Move($Source, $Destination)
+            try
+            {
+                [System.IO.File]::Move($Source, $Destination)
+            }
+            catch
+            {
+                # PowerShell reports .NET failures as 'Exception calling "Move"...', and the underlying message
+                # doesn't say which file it was.
+                $reason = if ($null -ne $_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                throw "Could not replace '$(Split-Path -Leaf $Source)': $reason"
+            }
         }
 
         function Remove-StaleUpdateDirectories
@@ -572,7 +589,7 @@ internal static class PayloadInstaller
             {
                 if ($null -ne $checkLock) { $checkLock.Dispose() }
             }
-            @{ success = $true; cacheResetError = $cacheResetError } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath
+            @{ success = $true; version = $AvailableVersion; cacheResetError = $cacheResetError } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath -Encoding UTF8
         }
         catch
         {
@@ -603,14 +620,16 @@ internal static class PayloadInstaller
             # Every update stages a fresh copy of the payload, so a retry never uses this one.
             Remove-Item -LiteralPath $StagedDirectory -Recurse -Force -ErrorAction SilentlyContinue
 
+            # The next kusto command reports this to the user, because nothing waits for this installer.
+            @{ success = $false; version = $AvailableVersion; error = $message } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath -Encoding UTF8
+
             if (Test-Path -LiteralPath $StatePath)
             {
-                $state = Get-Content -Path $StatePath -Raw | ConvertFrom-Json
+                $state = Get-Content -Path $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $state.status = 4
                 $state.errorMessage = $message
-                $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath
+                $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath -Encoding UTF8
             }
-            @{ success = $false; error = $message } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath
             exit 1
         }
         finally

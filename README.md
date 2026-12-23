@@ -884,6 +884,8 @@ The check cache is the `update-check` file in the Kusto profile directory (`KUST
 
 Updates validate the complete extracted payload before installation. Windows replacement runs in a detached helper after the active process exits; Unix replacement runs as a transactional file swap. Both retain a backup until the new binary passes the packaged `_diag chart-self-test` startup check, then remove it. Failed swaps restore the prior payload. On Windows, the update helper and the installer rename installed files into the backup instead of overwriting or deleting them, so files that another process is running or has loaded don't block the update; those files stay in the backup until a later update or install removes it. An installation that never finishes (for example because the machine restarted) stops blocking new updates after 10 minutes.
 
+Because `kusto update` exits before the Windows helper runs, it can only say that the update is staged. The helper records its outcome in `update-result.json` in the Kusto profile directory. If the install failed, the next command prints the reason to stderr once, names the file that couldn't be replaced when that was the cause, and says the previous version is still installed and how to retry. Nothing retries automatically: run `kusto update` again. A successful install reports nothing.
+
 ### Manually verify Windows provenance checks
 
 The installer's Windows provenance logic has two supporting scripts:
