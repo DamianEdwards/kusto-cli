@@ -63,6 +63,97 @@ function Assert-FailsWith
     throw "Expected failure containing '$Message'."
 }
 
+function Assert-FileContent
+{
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Expected)
+
+    Assert-FileExists -Path $Path
+    $actual = Get-Content -LiteralPath $Path -Raw
+    if ($actual -cne $Expected)
+    {
+        throw "File '$Path' contains '$actual', expected '$Expected'."
+    }
+}
+
+function Assert-NoInstallWorkDirectories
+{
+    param([Parameter(Mandatory)][string]$InstallDirectory)
+
+    $name = [regex]::Escape((Split-Path -Leaf $InstallDirectory))
+    $leftovers = @(
+        Get-ChildItem -LiteralPath (Split-Path -Parent $InstallDirectory) -Directory -Force |
+            Where-Object { $_.Name -match ('^(\.' + $name + '\.(new|old)-|' + $name + '\.(new|old)$)') }
+    )
+    if ($leftovers.Count -gt 0)
+    {
+        throw "Install left directories behind: $(($leftovers | ForEach-Object Name) -join ', ')."
+    }
+}
+
+function Test-InstallWithFilesInUse
+{
+    param([Parameter(Mandatory)][string]$Root)
+
+    $installDirectory = Join-Path $Root 'in-use'
+    $firstPayload = Join-Path $Root 'in-use-first'
+    $secondPayload = Join-Path $Root 'in-use-second'
+    New-TestPayload -Directory $firstPayload -Files @('kusto.exe', 'LICENSE', 'msalruntime.dll')
+    Install-KustoPayload `
+        -SourceDirectory $firstPayload `
+        -InstallDirectory $installDirectory `
+        -KnownPayloadFileNames @(Assert-PayloadManifestMatches -ExtractDirectory $firstPayload)
+    New-TestPayload -Directory $secondPayload -Files @('kusto.exe', 'LICENSE', 'msalruntime.dll')
+    Set-Content -LiteralPath (Join-Path $secondPayload 'LICENSE') -Value 'new license' -NoNewline
+    $secondManifest = @(Assert-PayloadManifestMatches -ExtractDirectory $secondPayload)
+
+    # A file opened without delete sharing can't be renamed, so the install fails and restores what it moved.
+    $lockedPath = Join-Path $installDirectory 'msalruntime.dll'
+    $locked = [System.IO.File]::Open($lockedPath, 'Open', 'Read', 'Read')
+    try
+    {
+        Assert-FailsWith 'being used by another process' {
+            Install-KustoPayload `
+                -SourceDirectory $secondPayload `
+                -InstallDirectory $installDirectory `
+                -KnownPayloadFileNames $secondManifest
+        }
+    }
+    finally
+    {
+        $locked.Dispose()
+    }
+    Assert-FileContent -Path (Join-Path $installDirectory 'LICENSE') -Expected 'LICENSE'
+    Assert-FileContent -Path (Join-Path $installDirectory 'kusto.exe') -Expected 'kusto.exe'
+    Assert-FileExists -Path (Join-Path $installDirectory 'payload-manifest.json')
+    Assert-NoInstallWorkDirectories -InstallDirectory $installDirectory
+
+    # Windows allows renaming, but not deleting or overwriting, a running executable.
+    $runningPath = Join-Path $installDirectory 'kusto.exe'
+    Copy-Item -LiteralPath (Join-Path ([System.Environment]::SystemDirectory) 'PING.EXE') -Destination $runningPath -Force
+    $running = Start-Process -FilePath $runningPath -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru
+    try
+    {
+        Install-KustoPayload `
+            -SourceDirectory $secondPayload `
+            -InstallDirectory $installDirectory `
+            -KnownPayloadFileNames $secondManifest
+        Assert-FileContent -Path $runningPath -Expected 'kusto.exe'
+        Assert-FileContent -Path (Join-Path $installDirectory 'LICENSE') -Expected 'new license'
+    }
+    finally
+    {
+        Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+        $running.WaitForExit()
+    }
+
+    # The next install removes the backup that kept the running executable.
+    Install-KustoPayload `
+        -SourceDirectory $secondPayload `
+        -InstallDirectory $installDirectory `
+        -KnownPayloadFileNames $secondManifest
+    Assert-NoInstallWorkDirectories -InstallDirectory $installDirectory
+}
+
 function Test-ArchiveAttestationGate
 {
     $Quality = 'Stable'
@@ -146,6 +237,8 @@ try
     )
     New-TestPayload -Directory $secondPayload -Files $secondFiles
     $secondManifest = @(Assert-PayloadManifestMatches -ExtractDirectory $secondPayload)
+    Set-Content -LiteralPath (Join-Path $installDirectory 'conpty.dll') -Value 'retired' -NoNewline
+    New-Item -ItemType Directory -Path ($installDirectory + '.old') -Force | Out-Null
     Install-KustoPayload `
         -SourceDirectory $secondPayload `
         -InstallDirectory $installDirectory `
@@ -153,8 +246,15 @@ try
 
     Assert-FileMissing -Path (Join-Path $installDirectory 'libSkiaSharp.dll')
     Assert-FileMissing -Path (Join-Path $installDirectory 'obsolete.json')
+    Assert-FileMissing -Path (Join-Path $installDirectory 'conpty.dll')
     Assert-FileExists -Path (Join-Path $installDirectory 'future-sidecar.dll')
     Assert-FileExists -Path (Join-Path $installDirectory 'data\future-format.json')
+    Assert-NoInstallWorkDirectories -InstallDirectory $installDirectory
+
+    if ($runningOnWindows)
+    {
+        Test-InstallWithFilesInUse -Root $root
+    }
 
     foreach ($unexpected in @('kusto.cmd', 'unknown.dat'))
     {

@@ -58,10 +58,17 @@ internal sealed class UpdateService(
         try
         {
             var existingState = _stateStore.Load();
-            if (existingState.Status == UpdateStatus.Installing)
+            if (IsInstallInProgress(existingState, DateTimeOffset.UtcNow))
             {
                 throw new UserFacingException(
                     "A detached Kusto CLI update installer is already running.");
+            }
+
+            if (existingState.Status == UpdateStatus.Installing)
+            {
+                _logger.LogWarning(
+                    "Ignoring an update installation that started at {StartTime} and never finished.",
+                    existingState.LastAttemptTime);
             }
 
             state = new UpdateState
@@ -203,7 +210,7 @@ internal sealed class UpdateService(
         try
         {
             var state = _stateStore.Load();
-            if (state.Status == UpdateStatus.Installing)
+            if (IsInstallInProgress(state, DateTimeOffset.UtcNow))
             {
                 throw new UserFacingException(
                     "A detached Kusto CLI update installer is already running.");
@@ -310,6 +317,15 @@ internal sealed class UpdateService(
             return value?.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
         }
     }
+
+    internal static readonly TimeSpan AbandonedInstallThreshold = TimeSpan.FromMinutes(10);
+
+    // An installer finishes within a few minutes of starting. One that stopped without recording its result (for
+    // example because the machine restarted) must not block later updates.
+    internal static bool IsInstallInProgress(UpdateState state, DateTimeOffset now)
+        => state.Status == UpdateStatus.Installing
+            && state.LastAttemptTime is { } started
+            && (now - started).Duration() < AbandonedInstallThreshold;
 
     internal static void ThrowIfDisabled()
     {

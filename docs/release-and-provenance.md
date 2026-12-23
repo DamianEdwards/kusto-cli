@@ -178,7 +178,7 @@ publication:
    - `kusto.exe`
    - `libSkiaSharp.dll`
    - `libHarfBuzzSharp.dll`
-   - `libsodium.dll`
+   - `msalruntime.dll` (`msalruntime_arm64.dll` on Arm64)
 3. The workflow verifies every signature and signer issuer chain.
 4. Signed Windows archives replace their unsigned CI equivalents.
 5. Checksums and release metadata are regenerated.
@@ -214,10 +214,17 @@ Official releases also contain `attestations.jsonl`.
 Each archive contains:
 
 - `kusto.exe` on Windows or `kusto` on Unix
-- the platform's SkiaSharp, HarfBuzzSharp, and libsodium native sidecars
+- the platform's SkiaSharp and HarfBuzzSharp native sidecars
+- the MSAL runtime native sidecar, on every platform except Linux Arm64
+- Hex1b's terminal interop library on Linux and macOS
 - `LICENSE`
 - `THIRD-PARTY-NOTICES.md`
 - `payload-manifest.json`
+
+Hex1b's Windows pseudo-terminal host (`conpty.dll`, `OpenConsole.exe`, and
+`hex1bpty.exe`) is excluded from every payload. The CLI never uses it, and
+because the install directory is on `PATH`, other applications could load
+`conpty.dll` from it and lock the install directory's files.
 
 `payload-manifest.json` is a sorted list of every install-managed file except
 the manifest itself. Packaging, installers, and self-update reject missing,
@@ -316,14 +323,27 @@ installer once; subsequent updates use the manifest-driven contract.
 The updater validates the downloaded version and packaged chart stack before
 staging. It performs a manifest-managed file transaction:
 
-- Existing managed files are copied to a backup before mutation.
+- Existing managed files are moved (Windows) or copied (Unix) to a backup
+  before mutation. Windows allows renaming a file that another process is
+  running or has loaded, so files in use block neither the update nor its
+  rollback.
 - Unrelated install-directory files, including generated completion scripts,
   are preserved.
 - Unix replaces managed files in-process.
 - Windows starts a detached helper, waits for the active process to exit, then
   replaces managed files while holding the update lock.
-- The backup remains until the new CLI passes `_diag chart-self-test`.
-- Any failure restores the previous payload.
+- The backup remains until the new CLI passes `_diag chart-self-test`. Previous
+  files that are still in use stay in the backup until a later update or
+  install removes it.
+- Any failure restores the previous payload. On Windows, if a file can't be
+  restored, the failure is still recorded and the unrestored files stay in the
+  backup.
+- Files that earlier releases installed but no longer ship (Hex1b's
+  pseudo-terminal host) are removed even when no manifest lists them.
+- An installation that never records a result (for example because the
+  machine restarted) stops blocking new updates after 10 minutes.
+
+The Windows installer script uses the same move-aside transaction.
 
 ## Install script publication
 
