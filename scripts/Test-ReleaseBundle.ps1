@@ -12,6 +12,13 @@ $version = '1.2.3'
 $sourceCommit = '0123456789abcdef0123456789abcdef01234567'
 $runtimeIdentifiers = @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')
 
+function Get-ArchiveExtension
+{
+    param([Parameter(Mandatory)][string]$RuntimeIdentifier)
+
+    return $(if ($RuntimeIdentifier -like 'win-*') { 'zip' } else { 'tar.gz' })
+}
+
 function Get-Sha256
 {
     param([Parameter(Mandatory)][string]$Path)
@@ -53,8 +60,8 @@ function Assert-Bundle
 {
     param([Parameter(Mandatory)][string]$Directory)
 
-    $payloadNames = @($runtimeIdentifiers | ForEach-Object { if ($_ -like 'win-*') { "kusto-$_.zip" } else { "kusto-$_.tar.gz" } })
-    $symbolsNames = @('kusto-osx-x64-symbols.tar.gz', 'kusto-osx-arm64-symbols.tar.gz')
+    $payloadNames = @($runtimeIdentifiers | ForEach-Object { "kusto-$_." + (Get-ArchiveExtension $_) })
+    $symbolsNames = @($runtimeIdentifiers | ForEach-Object { "kusto-$_-symbols." + (Get-ArchiveExtension $_) })
 
     $checksums = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $Directory 'checksums.txt'))
@@ -86,7 +93,7 @@ function Assert-Bundle
     }
     foreach ($symbols in $metadata.symbols)
     {
-        if ($symbols.name -ne "kusto-$($symbols.runtimeIdentifier)-symbols.tar.gz")
+        if ($symbols.name -ne "kusto-$($symbols.runtimeIdentifier)-symbols." + (Get-ArchiveExtension $symbols.runtimeIdentifier))
         {
             throw "Symbols asset '$($symbols.name)' is attributed to '$($symbols.runtimeIdentifier)'."
         }
@@ -106,18 +113,13 @@ try
         New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
 
         $platform, $architecture = $rid.Split('-', 2)
-        $fileType = if ($platform -eq 'win') { 'zip' } else { 'tar.gz' }
+        $fileType = Get-ArchiveExtension $rid
         $assetName = "kusto-$rid.$fileType"
         Set-Content -LiteralPath (Join-Path $artifactDirectory $assetName) -Value "payload $rid" -NoNewline
 
-        $symbolsAssetName = $null
-        $symbolsSha256 = $null
-        if ($platform -eq 'osx')
-        {
-            $symbolsAssetName = "kusto-$rid-symbols.tar.gz"
-            Set-Content -LiteralPath (Join-Path $artifactDirectory $symbolsAssetName) -Value "symbols $rid" -NoNewline
-            $symbolsSha256 = Get-Sha256 (Join-Path $artifactDirectory $symbolsAssetName)
-        }
+        $symbolsAssetName = "kusto-$rid-symbols.$fileType"
+        Set-Content -LiteralPath (Join-Path $artifactDirectory $symbolsAssetName) -Value "symbols $rid" -NoNewline
+        $symbolsSha256 = Get-Sha256 (Join-Path $artifactDirectory $symbolsAssetName)
 
         [ordered]@{
             version = $version

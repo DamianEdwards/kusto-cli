@@ -242,8 +242,9 @@ try
     # Copy the entire publish payload (not just the binary) so native sidecars
     # required by SkiaSharp/HarfBuzz at runtime are included in the release
     # archive. Skip debug symbols and IDE/build artifacts that aren't needed
-    # at runtime — these would only inflate the archive. macOS debug symbols
-    # are a kusto.dSYM directory, which is published as its own asset below.
+    # at runtime — these would only inflate the archive. The binary's debug
+    # symbols (kusto.pdb, kusto.dbg, or the kusto.dSYM directory) are published
+    # as their own asset below.
     $excludePatterns = @('*.pdb', '*.xml', '*.deps.json.map', '*.dbg', '*.dwarf')
     $payloadFiles = Get-ChildItem -Path $publishDirectory -File -Recurse |
         Where-Object {
@@ -342,32 +343,55 @@ try
     $hashPath = Join-Path $artifactsDirectory ($assetName + '.sha256')
     "$hash  $assetName" | Set-Content -Path $hashPath -NoNewline
 
-    # Installs don't need the macOS debug symbols (over 100 MB), but crash reports need them to be symbolicated.
-    $symbolsAssetName = $null
-    $symbolsHash = $null
-    if ($platform -eq 'osx')
+    # Installs don't need debug symbols (over 100 MB on macOS), but crash dumps and debuggers do, so they are
+    # published as a separate asset next to the payload archive.
+    $symbolsEntryName = switch ($platform)
     {
-        $symbolsDirectoryName = "$binaryName.dSYM"
-        if (-not (Test-Path -LiteralPath (Join-Path $publishDirectory $symbolsDirectoryName) -PathType Container))
-        {
-            throw "Published debug symbols '$symbolsDirectoryName' were not found for runtime '$RuntimeIdentifier'."
-        }
+        'win'   { [System.IO.Path]::GetFileNameWithoutExtension($binaryName) + '.pdb' }
+        'linux' { "$binaryName.dbg" }
+        'osx'   { "$binaryName.dSYM" }
+        default { throw "Unsupported platform '$platform'." }
+    }
+    $symbolsSourcePath = Join-Path $publishDirectory $symbolsEntryName
+    if (-not (Test-Path -LiteralPath $symbolsSourcePath))
+    {
+        throw "Published debug symbols '$symbolsEntryName' were not found for runtime '$RuntimeIdentifier'."
+    }
 
-        $symbolsAssetName = "kusto-$RuntimeIdentifier-symbols.tar.gz"
-        $symbolsPath = Join-Path $artifactsDirectory $symbolsAssetName
-        if (Test-Path $symbolsPath)
-        {
-            Remove-Item $symbolsPath -Force
-        }
+    $symbolsAssetName = "kusto-$RuntimeIdentifier-symbols." + $(if ($platform -eq 'win') { 'zip' } else { 'tar.gz' })
+    $symbolsPath = Join-Path $artifactsDirectory $symbolsAssetName
+    if (Test-Path $symbolsPath)
+    {
+        Remove-Item $symbolsPath -Force
+    }
 
-        tar -czf $symbolsPath -C $publishDirectory $symbolsDirectoryName
+    if ($platform -eq 'win')
+    {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $symbolsArchive = [System.IO.Compression.ZipFile]::Open($symbolsPath, [System.IO.Compression.ZipArchiveMode]::Create)
+        try
+        {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $symbolsArchive,
+                $symbolsSourcePath,
+                $symbolsEntryName,
+                [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+        finally
+        {
+            $symbolsArchive.Dispose()
+        }
+    }
+    else
+    {
+        tar -czf $symbolsPath -C $publishDirectory $symbolsEntryName
         if ($LASTEXITCODE -ne 0)
         {
             throw "Failed to create symbols archive '$symbolsPath'."
         }
-
-        $symbolsHash = (Get-FileHash $symbolsPath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+
+    $symbolsHash = (Get-FileHash $symbolsPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
     $metadata = [ordered]@{
         version = $Version

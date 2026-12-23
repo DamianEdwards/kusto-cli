@@ -67,12 +67,15 @@ when dispatching `publish-release.yml`.
 `.github/workflows/pr.yml` runs:
 
 - change-aware PowerShell, shell, and C# file-app validation
-- the solution build and Linux x64 NativeAOT validation
+- the solution build and Linux x64 packaged-archive validation
 - tests on Windows, Linux, and macOS
-- NativeAOT validation on Windows x64 and Linux ARM64
-- a macOS ARM64 packaged-archive check: `Test-PackagedArchive.ps1` publishes
-  the release archive, verifies its contents (including that debug symbols are
-  in the separate symbols archive), and runs `_diag chart-self-test` from it
+- packaged-archive validation on Windows x64 and Linux ARM64
+- a macOS ARM64 packaged-archive check
+
+Packaged-archive validation runs `Test-PackagedArchive.ps1`, which publishes the
+release archive and symbols archive, verifies their contents (including that
+debug symbols are only in the separate symbols archive), and runs
+`_diag chart-self-test` from the archive.
 
 macOS tests and the packaged-archive check share one runner. The existing macOS
 publish check reports the combined job's result without acquiring another Mac.
@@ -186,7 +189,7 @@ publication:
 4. Signed Windows archives replace their unsigned CI equivalents.
 5. Checksums and release metadata are regenerated.
 6. `actions/attest` creates tag-bound attestations for all six final archives
-   and the macOS symbol archives.
+   and the six symbols archives.
 7. The action's uncompressed JSONL bundle is published as
    `attestations.jsonl` for portable offline verification.
 8. GitHub generates release notes from `.github/release.yml`.
@@ -210,6 +213,10 @@ Each Dev or official release contains:
 - `kusto-linux-arm64.tar.gz`
 - `kusto-osx-x64.tar.gz`
 - `kusto-osx-arm64.tar.gz`
+- `kusto-win-x64-symbols.zip`
+- `kusto-win-arm64-symbols.zip`
+- `kusto-linux-x64-symbols.tar.gz`
+- `kusto-linux-arm64-symbols.tar.gz`
 - `kusto-osx-x64-symbols.tar.gz`
 - `kusto-osx-arm64-symbols.tar.gz`
 - `checksums.txt`
@@ -217,13 +224,16 @@ Each Dev or official release contains:
 
 Official releases also contain `attestations.jsonl`.
 
-Debug symbols are not part of any payload. NativeAOT writes macOS debug
-information to a `kusto.dSYM` bundle (over 100 MB), which is published as
-`kusto-osx-<arch>-symbols.tar.gz` so crashes can be symbolicated without every
-install carrying it. Extract it next to `kusto`, or point `lldb` or `atos` at
-it. `checksums.txt` lists it, and `release-metadata.json` lists it under
-`symbols` rather than `assets`, so installers and self-update never select it.
-Windows `.pdb` and Linux `.dbg` files are not published.
+Debug symbols are not part of any payload. NativeAOT writes them next to the
+binary (`kusto.pdb` on Windows, `kusto.dbg` on Linux, and a `kusto.dSYM` bundle
+of over 100 MB on macOS), and each is published as
+`kusto-<rid>-symbols.zip` (Windows) or `kusto-<rid>-symbols.tar.gz` so crashes
+can be symbolicated without every install carrying them. Extract the file next
+to `kusto`, or point your debugger (`windbg`, `gdb`/`lldb`, or `atos`) at it.
+The Windows `.pdb` still matches the signed `kusto.exe`, because signing doesn't
+change the binary's debug identity. `checksums.txt` lists them, and
+`release-metadata.json` lists them under `symbols` rather than `assets`, so
+installers and self-update never select one.
 
 Each archive contains:
 
