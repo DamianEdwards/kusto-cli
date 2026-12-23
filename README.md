@@ -878,11 +878,13 @@ kusto completions script pwsh
 
 Stable installations consider stable updates by default. Official prerelease installations can advance to newer official prereleases or RTM, and development builds can advance to any newer channel. Set `KUSTO_DISABLE_SELF_UPDATES=1` to disable update checks. `KUSTO_UPDATE_REPOSITORY` overrides the GitHub repository; `KUSTO_UPDATE_SOURCE` points to a local release bundle for testing. Updating to an official build from a trusted local source requires explicit `--skip-provenance-checks`, but checksum and metadata verification still run.
 
-Normal commands launch a silent background update check at most once every six hours, without waiting for the network. When a newer version is known, a reminder with the version and update command is written to stderr after command output (yellow in interactive terminals); stdout remains unchanged for scripts. A newly discovered update may first be announced on the next command. Help, version, completions, internal diagnostics, and commands run through `dotnet` do not launch checks.
+Normal commands launch a silent background update check at most once every six hours (30 minutes after a check fails), without waiting for the network. When a newer version is known, a reminder with the version and update command is written to stderr after command output (yellow in interactive terminals); stdout remains unchanged for scripts. A newly discovered update may first be announced on the next command. Help, version, completions, internal diagnostics, and commands run through `dotnet` do not launch checks.
 
-The check cache is the `update-check` file in the Kusto profile directory (`KUSTO_HOME`, the directory containing `KUSTO_CONFIG_PATH`, or `~/.kusto`). Its last-write time tracks check attempts and its contents hold the newer version, if any. Concurrent checks use a separate, non-blocking lock; cache access failures never fail normal commands. Failed checks retain a previously discovered version and still wait six hours before retrying. Explicit `kusto update --check` bypasses the throttle and refreshes the cache; successful installation resets it. Installation/recovery state is stored separately.
+The check cache is the `update-check` file in the Kusto profile directory (`KUSTO_HOME`, the directory containing `KUSTO_CONFIG_PATH`, or `~/.kusto`). Its last-write time tracks check attempts and its contents hold the newer version, if any. Concurrent checks use a separate, non-blocking lock; cache access failures never fail normal commands. Failed or interrupted checks retain a previously discovered version and are retried after 30 minutes. Explicit `kusto update --check` bypasses the throttle and refreshes the cache; successful installation resets it. Installation/recovery state is stored separately.
 
-Updates validate the complete extracted payload before installation. Windows replacement runs in a detached helper after the active process exits; Unix replacement runs as a transactional file swap. Both retain a backup until the new binary passes the packaged `_diag chart-self-test` startup check, then remove it. Failed swaps restore the prior payload.
+Updates validate the complete extracted payload before installation. Windows replacement runs in a detached helper after the active process exits; Unix replacement runs as a transactional file swap. Both retain a backup until the new binary passes the packaged `_diag chart-self-test` startup check, then remove it. Failed swaps restore the prior payload. On Windows, the update helper and the installer rename installed files into the backup instead of overwriting or deleting them, so files that another process is running or has loaded don't block the update; those files stay in the backup until a later update or install removes it. An installation that never finishes (for example because the machine restarted) stops blocking new updates after 10 minutes.
+
+Because `kusto update` exits before the Windows helper runs, it can only say that the update is staged. The helper records its outcome in `update-result.json` in the Kusto profile directory. If the install failed, the next command prints the reason to stderr once, names the file that couldn't be replaced when that was the cause, and says the previous version is still installed and how to retry. Nothing retries automatically: run `kusto update` again. A successful install reports nothing.
 
 ### Manually verify Windows provenance checks
 
@@ -997,9 +999,10 @@ Release assets are intentionally shaped for stable download URLs and easy platfo
 
 - Windows: zip archives such as `kusto-win-x64.zip`
 - Linux/macOS: tarballs such as `kusto-linux-x64.tar.gz`
-- Archive contents: `kusto[.exe]`, required SkiaSharp/HarfBuzzSharp/libsodium native sidecars, license/notices, and `payload-manifest.json`
+- Archive contents: `kusto[.exe]`, required SkiaSharp/HarfBuzzSharp native sidecars (plus the MSAL runtime where the platform has one, and Hex1b's terminal interop library on Linux/macOS), license/notices, and `payload-manifest.json`
+- Debug symbols: published separately as `kusto-<rid>-symbols.zip` (Windows `.pdb`) or `kusto-<rid>-symbols.tar.gz` (Linux `.dbg`, macOS `.dSYM` bundle), so installs don't carry them
 - Bundles always include `checksums.txt` and `release-metadata.json`
-- `release.yml` signs every Windows executable payload, regenerates hashes/metadata, and attests all final archives before publishing
+- `release.yml` signs every Windows executable payload, regenerates hashes/metadata, and attests all final archives (including the symbol archives) before publishing
 
 If you want to generate the same release-shaped outputs locally, use the helper scripts instead of calling `dotnet publish` directly:
 

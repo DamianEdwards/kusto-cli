@@ -138,6 +138,19 @@ internal static class PayloadInstaller
     public static Process ScheduleWindowsInstall(
         UpdateState state,
         UpdateStateStore stateStore)
+        => StartWindowsInstall(
+            state,
+            stateStore,
+            Environment.ProcessId,
+            AppPaths.GetUpdateResultPath(),
+            AppPaths.GetUpdateCheckPath());
+
+    internal static Process StartWindowsInstall(
+        UpdateState state,
+        UpdateStateStore stateStore,
+        int parentProcessId,
+        string resultPath,
+        string checkPath)
     {
         if (string.IsNullOrWhiteSpace(state.StagedDirectory)
             || string.IsNullOrWhiteSpace(state.InstallDirectory)
@@ -149,11 +162,9 @@ internal static class PayloadInstaller
         var helperPath = Path.Combine(
             Path.GetTempPath(),
             $"kusto-update-{Guid.NewGuid():N}.ps1");
-        var resultPath = Path.Combine(
-            AppPaths.GetAppHomeDirectory(),
-            "update-result.json");
-        Directory.CreateDirectory(AppPaths.GetAppHomeDirectory());
+        Directory.CreateDirectory(Path.GetDirectoryName(resultPath)!);
         File.WriteAllText(helperPath, WindowsUpdateScript);
+        DetachedInstallResultStore.Discard(resultPath);
 
         state.Status = UpdateStatus.Installing;
         state.LastAttemptTime = DateTimeOffset.UtcNow;
@@ -176,7 +187,7 @@ internal static class PayloadInstaller
         startInfo.ArgumentList.Add("-File");
         startInfo.ArgumentList.Add(helperPath);
         startInfo.ArgumentList.Add("-ParentPid");
-        startInfo.ArgumentList.Add(Environment.ProcessId.ToString());
+        startInfo.ArgumentList.Add(parentProcessId.ToString());
         startInfo.ArgumentList.Add("-InstallDirectory");
         startInfo.ArgumentList.Add(state.InstallDirectory);
         startInfo.ArgumentList.Add("-StagedDirectory");
@@ -190,7 +201,12 @@ internal static class PayloadInstaller
         startInfo.ArgumentList.Add("-ResultPath");
         startInfo.ArgumentList.Add(resultPath);
         startInfo.ArgumentList.Add("-CheckPath");
-        startInfo.ArgumentList.Add(AppPaths.GetUpdateCheckPath());
+        startInfo.ArgumentList.Add(checkPath);
+        if (!string.IsNullOrWhiteSpace(state.AvailableVersion))
+        {
+            startInfo.ArgumentList.Add("-AvailableVersion");
+            startInfo.ArgumentList.Add(state.AvailableVersion);
+        }
 
         return Process.Start(startInfo)
             ?? throw new UserFacingException(
@@ -394,11 +410,15 @@ internal static class PayloadInstaller
             [Parameter(Mandatory)][string]$StatePath,
             [Parameter(Mandatory)][string]$LockPath,
             [Parameter(Mandatory)][string]$ResultPath,
-            [Parameter(Mandatory)][string]$CheckPath
+            [Parameter(Mandatory)][string]$CheckPath,
+            [string]$AvailableVersion = ''
         )
 
         $ErrorActionPreference = 'Stop'
         $manifestName = 'payload-manifest.json'
+        # Earlier releases installed Hex1b's ConPTY host. Older installers leave these behind while another process
+        # uses them, so updates keep removing them even though no current manifest lists them.
+        $retiredFiles = @('conpty.dll', 'OpenConsole.exe', 'hex1bpty.exe')
 
         function Get-SafeFiles([string]$Root)
         {
@@ -422,52 +442,41 @@ internal static class PayloadInstaller
             return @($files)
         }
 
-        function Move-PayloadFiles([string]$Source, [string]$Destination, [string[]]$Files)
+        function Move-PayloadFile([string]$Source, [string]$Destination)
         {
-            foreach ($relativePath in $Files)
+            New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
+            try
             {
-                $sourcePath = Join-Path $Source $relativePath
-                if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf))
+                [System.IO.File]::Move($Source, $Destination)
+            }
+            catch
+            {
+                # PowerShell reports .NET failures as 'Exception calling "Move"...', and the underlying message
+                # doesn't say which file it was.
+                $reason = if ($null -ne $_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                throw "Could not replace '$(Split-Path -Leaf $Source)': $reason"
+            }
+        }
+
+        function Remove-StaleUpdateDirectories
+        {
+            # A backup stays behind while another process still uses one of its files, and a failed restore leaves
+            # files in its backup. Once a verified payload is installed they are no longer needed. This update holds
+            # the update lock, so no other update is staging or installing and every other directory is stale.
+            $pattern = '^\.' + [regex]::Escape((Split-Path -Leaf $InstallDirectory)) + '\.(new|old)-[0-9a-f]{32}$'
+            $current = @((Split-Path -Leaf $StagedDirectory), (Split-Path -Leaf $BackupDirectory))
+            $siblings = @(Get-ChildItem -LiteralPath (Split-Path -Parent $InstallDirectory) -Directory -Force -ErrorAction SilentlyContinue)
+            foreach ($directory in $siblings)
+            {
+                if ($directory.Name -match $pattern -and $current -notcontains $directory.Name)
                 {
-                    continue
+                    Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                $destinationPath = Join-Path $Destination $relativePath
-                New-Item -ItemType Directory -Path (Split-Path -Parent $destinationPath) -Force | Out-Null
-                Move-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
             }
         }
 
-        function Copy-PayloadFiles([string]$Source, [string]$Destination, [string[]]$Files)
-        {
-            foreach ($relativePath in $Files)
-            {
-                $sourcePath = Join-Path $Source $relativePath
-                if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf))
-                {
-                    continue
-                }
-                $destinationPath = Join-Path $Destination $relativePath
-                New-Item -ItemType Directory -Path (Split-Path -Parent $destinationPath) -Force | Out-Null
-                Copy-Item -LiteralPath $sourcePath -Destination $destinationPath -Force
-            }
-        }
-
-        function Remove-PayloadFiles([string]$Root, [string[]]$Files)
-        {
-            foreach ($relativePath in $Files)
-            {
-                Remove-Item -LiteralPath (Join-Path $Root $relativePath) -Force -ErrorAction SilentlyContinue
-            }
-        }
-
-        $newFiles = @(Get-SafeFiles $StagedDirectory)
-        $oldFiles = @()
-        if (Test-Path -LiteralPath (Join-Path $InstallDirectory $manifestName))
-        {
-            $oldFiles = @(Get-SafeFiles $InstallDirectory)
-        }
-        $managedFiles = @($newFiles + $oldFiles + $manifestName | Sort-Object -Unique)
-        $mutationStarted = $false
+        $movedAside = New-Object 'System.Collections.Generic.List[string]'
+        $movedIn = New-Object 'System.Collections.Generic.List[string]'
 
         try
         {
@@ -495,12 +504,35 @@ internal static class PayloadInstaller
                 throw "Timed out waiting for the Kusto CLI update lock."
             }
 
+            $newFiles = @(Get-SafeFiles $StagedDirectory)
+            $oldFiles = @()
+            if (Test-Path -LiteralPath (Join-Path $InstallDirectory $manifestName))
+            {
+                $oldFiles = @(Get-SafeFiles $InstallDirectory)
+            }
+            $managedFiles = @($newFiles + $oldFiles + $retiredFiles + $manifestName | Sort-Object -Unique)
+
             New-Item -ItemType Directory -Path $InstallDirectory -Force | Out-Null
             New-Item -ItemType Directory -Path $BackupDirectory -Force | Out-Null
-            Copy-PayloadFiles $InstallDirectory $BackupDirectory $managedFiles
-            $mutationStarted = $true
-            Remove-PayloadFiles $InstallDirectory $managedFiles
-            Move-PayloadFiles $StagedDirectory $InstallDirectory @($newFiles + $manifestName)
+
+            # Rename installed files aside instead of overwriting or deleting them. Windows allows renaming a file that
+            # another process is running or has loaded (another kusto command, or an app that loaded conpty.dll from
+            # PATH), so files in use block neither the swap nor its rollback.
+            foreach ($relativePath in $managedFiles)
+            {
+                $installedPath = Join-Path $InstallDirectory $relativePath
+                if (Test-Path -LiteralPath $installedPath -PathType Leaf)
+                {
+                    Move-PayloadFile $installedPath (Join-Path $BackupDirectory $relativePath)
+                    $movedAside.Add($relativePath)
+                }
+            }
+
+            foreach ($relativePath in @($newFiles + $manifestName))
+            {
+                Move-PayloadFile (Join-Path $StagedDirectory $relativePath) (Join-Path $InstallDirectory $relativePath)
+                $movedIn.Add($relativePath)
+            }
 
             $smokePath = Join-Path ([System.IO.Path]::GetTempPath()) ("kusto-update-smoke-" + [guid]::NewGuid().ToString('N') + '.png')
             try
@@ -529,8 +561,10 @@ internal static class PayloadInstaller
                 Remove-Item -LiteralPath $smokePath -Force -ErrorAction SilentlyContinue
             }
 
+            # Old files that are still in use keep the backup until a later update removes it.
             Remove-Item -LiteralPath $BackupDirectory -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $StagedDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-StaleUpdateDirectories
             Remove-Item -LiteralPath $StatePath -Force -ErrorAction SilentlyContinue
             $checkLock = $null
             $cacheResetError = $null
@@ -555,29 +589,47 @@ internal static class PayloadInstaller
             {
                 if ($null -ne $checkLock) { $checkLock.Dispose() }
             }
-            @{ success = $true; cacheResetError = $cacheResetError } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath
+            @{ success = $true; version = $AvailableVersion; cacheResetError = $cacheResetError } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath -Encoding UTF8
         }
         catch
         {
-            if ($mutationStarted)
+            $message = $_.Exception.Message
+
+            # Undo each move separately so a file that can't be moved doesn't stop the others from being restored.
+            $restored = $true
+            foreach ($relativePath in $movedIn)
             {
-                Remove-PayloadFiles $InstallDirectory $managedFiles
-                Copy-PayloadFiles $BackupDirectory $InstallDirectory $managedFiles
+                try { Move-PayloadFile (Join-Path $InstallDirectory $relativePath) (Join-Path $StagedDirectory $relativePath) }
+                catch { $restored = $false }
             }
-            else
+            foreach ($relativePath in $movedAside)
+            {
+                try { Move-PayloadFile (Join-Path $BackupDirectory $relativePath) (Join-Path $InstallDirectory $relativePath) }
+                catch { $restored = $false }
+            }
+
+            if ($restored)
             {
                 Remove-Item -LiteralPath $BackupDirectory -Recurse -Force -ErrorAction SilentlyContinue
             }
+            else
+            {
+                $message += " Some previous files could not be restored; they are in '$BackupDirectory'."
+            }
 
-            $message = $_.Exception.Message
+            # Every update stages a fresh copy of the payload, so a retry never uses this one.
+            Remove-Item -LiteralPath $StagedDirectory -Recurse -Force -ErrorAction SilentlyContinue
+
+            # The next kusto command reports this to the user, because nothing waits for this installer.
+            @{ success = $false; version = $AvailableVersion; error = $message } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath -Encoding UTF8
+
             if (Test-Path -LiteralPath $StatePath)
             {
-                $state = Get-Content -Path $StatePath -Raw | ConvertFrom-Json
+                $state = Get-Content -Path $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $state.status = 4
                 $state.errorMessage = $message
-                $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath
+                $state | ConvertTo-Json -Depth 10 | Set-Content -Path $StatePath -Encoding UTF8
             }
-            @{ success = $false; error = $message } | ConvertTo-Json -Compress | Set-Content -Path $ResultPath
             exit 1
         }
         finally

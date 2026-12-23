@@ -897,6 +897,36 @@ function Get-InstalledManifestPayloadFiles
     }
 }
 
+function Move-PayloadFile
+{
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
+    [System.IO.File]::Move($Source, $Destination)
+}
+
+function Remove-StalePayloadDirectories
+{
+    param([Parameter(Mandatory)][string]$InstallRoot)
+
+    # Matches this installer's and the self-updater's staging and backup directories, plus the fixed '<install>.new'
+    # and '<install>.old' directories that earlier installers used. A backup stays behind while another process
+    # still uses one of its files.
+    $name = [regex]::Escape([System.IO.Path]::GetFileName($InstallRoot))
+    $pattern = '^(\.' + $name + '\.(new|old)-[0-9a-f]{32}|' + $name + '\.(new|old))$'
+    $parent = [System.IO.Path]::GetDirectoryName($InstallRoot)
+    foreach ($directory in @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue))
+    {
+        if ($directory.Name -match $pattern)
+        {
+            Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Install-KustoPayload
 {
     param(
@@ -905,82 +935,97 @@ function Install-KustoPayload
         [string[]]$KnownPayloadFileNames = @()
     )
 
-    $installRoot = [System.IO.Path]::GetFullPath($InstallDirectory)
-    $stagingDir = $installRoot + '.new'
-    $previousDir = $installRoot + '.old'
-    $managedPayloadFileNames = @(
-        $KnownPayloadFileNames
-        Get-InstalledManifestPayloadFiles -InstallDirectory $installRoot
-        'payload-manifest.json'
-    ) | Sort-Object -Unique
-
-    if (Test-Path $stagingDir)
+    $installRoot = [System.IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\', '/')
+    $parentDirectory = [System.IO.Path]::GetDirectoryName($installRoot)
+    if ([string]::IsNullOrEmpty($parentDirectory))
     {
-        Remove-Item $stagingDir -Recurse -Force
+        throw "Cannot install into the root directory '$InstallDirectory'. Choose a subdirectory instead."
     }
-    if (Test-Path $previousDir)
-    {
-        Remove-Item $previousDir -Recurse -Force
-    }
+    $installName = [System.IO.Path]::GetFileName($installRoot)
+    $stagingDir = Join-Path $parentDirectory (".$installName.new-" + [guid]::NewGuid().ToString('N'))
+    $previousDir = Join-Path $parentDirectory (".$installName.old-" + [guid]::NewGuid().ToString('N'))
 
-    # Stage: copy the entire extracted payload into installRoot.new
-    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $stagingDir -Recurse -Force
+    # Earlier releases installed Hex1b's ConPTY host. Earlier installers leave these files behind while another
+    # process uses them, so installs keep removing them even though no current manifest lists them.
+    $retiredPayloadFileNames = @('conpty.dll', 'OpenConsole.exe', 'hex1bpty.exe')
 
-    New-Item -ItemType Directory -Path $installRoot, $previousDir -Force | Out-Null
-    $mutationStarted = $false
+    $keepPreviousDir = $false
     try
     {
-        foreach ($relativePath in $managedPayloadFileNames)
-        {
-            $installedPath = Join-Path $installRoot $relativePath
-            if (-not (Test-Path -LiteralPath $installedPath -PathType Leaf))
-            {
-                continue
-            }
+        # Stage next to the install directory, on the same volume, so installing only renames files.
+        New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $SourceDirectory '*') -Destination $stagingDir -Recurse -Force
+        $stagedPayloadFileNames = @(
+            Get-ChildItem -LiteralPath $stagingDir -File -Recurse |
+                ForEach-Object { Get-CompatibleRelativePath -BasePath $stagingDir -TargetPath $_.FullName }
+        )
+        $managedPayloadFileNames = @(
+            $KnownPayloadFileNames
+            $stagedPayloadFileNames
+            Get-InstalledManifestPayloadFiles -InstallDirectory $installRoot
+            $retiredPayloadFileNames
+            'payload-manifest.json'
+        ) | Sort-Object -Unique
 
-            $backupPath = Join-Path $previousDir $relativePath
-            New-Item -ItemType Directory -Path (Split-Path -Parent $backupPath) -Force | Out-Null
-            Copy-Item -LiteralPath $installedPath -Destination $backupPath -Force
-        }
-
-        $mutationStarted = $true
-        foreach ($relativePath in $managedPayloadFileNames)
+        New-Item -ItemType Directory -Path $installRoot, $previousDir -Force | Out-Null
+        $movedAside = [System.Collections.Generic.List[string]]::new()
+        $movedIn = [System.Collections.Generic.List[string]]::new()
+        try
         {
-            Remove-Item -LiteralPath (Join-Path $installRoot $relativePath) -Force -ErrorAction SilentlyContinue
-        }
-
-        foreach ($stagedFile in Get-ChildItem -Path $stagingDir -File -Recurse)
-        {
-            $relativePath = Get-CompatibleRelativePath -BasePath $stagingDir -TargetPath $stagedFile.FullName
-            $destinationPath = Join-Path $installRoot $relativePath
-            New-Item -ItemType Directory -Path (Split-Path -Parent $destinationPath) -Force | Out-Null
-            Copy-Item -LiteralPath $stagedFile.FullName -Destination $destinationPath -Force
-        }
-    }
-    catch
-    {
-        if ($mutationStarted)
-        {
+            # Rename installed files aside instead of overwriting or deleting them. Windows allows renaming a file
+            # that another process is running or has loaded, so files in use block neither the install nor its
+            # rollback.
             foreach ($relativePath in $managedPayloadFileNames)
             {
-                Remove-Item -LiteralPath (Join-Path $installRoot $relativePath) -Force -ErrorAction SilentlyContinue
+                $installedPath = Join-Path $installRoot $relativePath
+                if (Test-Path -LiteralPath $installedPath -PathType Leaf)
+                {
+                    Move-PayloadFile -Source $installedPath -Destination (Join-Path $previousDir $relativePath)
+                    $movedAside.Add($relativePath)
+                }
             }
 
-            foreach ($backupFile in Get-ChildItem -Path $previousDir -File -Recurse)
+            foreach ($relativePath in $stagedPayloadFileNames)
             {
-                $relativePath = Get-CompatibleRelativePath -BasePath $previousDir -TargetPath $backupFile.FullName
-                $destinationPath = Join-Path $installRoot $relativePath
-                New-Item -ItemType Directory -Path (Split-Path -Parent $destinationPath) -Force | Out-Null
-                Copy-Item -LiteralPath $backupFile.FullName -Destination $destinationPath -Force
+                Move-PayloadFile -Source (Join-Path $stagingDir $relativePath) -Destination (Join-Path $installRoot $relativePath)
+                $movedIn.Add($relativePath)
             }
         }
+        catch
+        {
+            $failure = $_
 
-        throw
+            # Undo each move separately so a file that can't be moved doesn't stop the others from being restored.
+            $restored = $true
+            foreach ($relativePath in $movedIn)
+            {
+                try { Move-PayloadFile -Source (Join-Path $installRoot $relativePath) -Destination (Join-Path $stagingDir $relativePath) }
+                catch { $restored = $false }
+            }
+            foreach ($relativePath in $movedAside)
+            {
+                try { Move-PayloadFile -Source (Join-Path $previousDir $relativePath) -Destination (Join-Path $installRoot $relativePath) }
+                catch { $restored = $false }
+            }
+
+            if (-not $restored)
+            {
+                $keepPreviousDir = $true
+                throw "$($failure.Exception.Message) Some previous files could not be restored; they are in '$previousDir'."
+            }
+            throw $failure
+        }
+
+        Remove-StalePayloadDirectories -InstallRoot $installRoot
     }
     finally
     {
-        Remove-Item $stagingDir, $previousDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not $keepPreviousDir)
+        {
+            # Previous files that are still in use stay until a later install or update removes them.
+            Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

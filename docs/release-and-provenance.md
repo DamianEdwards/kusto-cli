@@ -67,11 +67,17 @@ when dispatching `publish-release.yml`.
 `.github/workflows/pr.yml` runs:
 
 - change-aware PowerShell, shell, and C# file-app validation
-- the solution build and Linux x64 NativeAOT validation
+- the solution build and Linux x64 packaged-archive validation
 - tests on Windows, Linux, and macOS
-- NativeAOT validation on Windows x64, Linux ARM64, and macOS ARM64
+- packaged-archive validation on Windows x64 and Linux ARM64
+- a macOS ARM64 packaged-archive check
 
-macOS tests and NativeAOT validation share one runner. The existing macOS
+Packaged-archive validation runs `Test-PackagedArchive.ps1`, which publishes the
+release archive and symbols archive, verifies their contents (including that
+debug symbols are only in the separate symbols archive), and runs
+`_diag chart-self-test` from the archive.
+
+macOS tests and the packaged-archive check share one runner. The existing macOS
 publish check reports the combined job's result without acquiring another Mac.
 Dependabot PRs whose changes are entirely under `.github/actions/` or
 `.github/workflows/` skip macOS validation; their Linux and Windows checks
@@ -178,11 +184,12 @@ publication:
    - `kusto.exe`
    - `libSkiaSharp.dll`
    - `libHarfBuzzSharp.dll`
-   - `libsodium.dll`
+   - `msalruntime.dll` (`msalruntime_arm64.dll` on Arm64)
 3. The workflow verifies every signature and signer issuer chain.
 4. Signed Windows archives replace their unsigned CI equivalents.
 5. Checksums and release metadata are regenerated.
-6. `actions/attest` creates tag-bound attestations for all six final archives.
+6. `actions/attest` creates tag-bound attestations for all six final archives
+   and the six symbols archives.
 7. The action's uncompressed JSONL bundle is published as
    `attestations.jsonl` for portable offline verification.
 8. GitHub generates release notes from `.github/release.yml`.
@@ -206,18 +213,42 @@ Each Dev or official release contains:
 - `kusto-linux-arm64.tar.gz`
 - `kusto-osx-x64.tar.gz`
 - `kusto-osx-arm64.tar.gz`
+- `kusto-win-x64-symbols.zip`
+- `kusto-win-arm64-symbols.zip`
+- `kusto-linux-x64-symbols.tar.gz`
+- `kusto-linux-arm64-symbols.tar.gz`
+- `kusto-osx-x64-symbols.tar.gz`
+- `kusto-osx-arm64-symbols.tar.gz`
 - `checksums.txt`
 - `release-metadata.json`
 
 Official releases also contain `attestations.jsonl`.
 
+Debug symbols are not part of any payload. NativeAOT writes them next to the
+binary (`kusto.pdb` on Windows, `kusto.dbg` on Linux, and a `kusto.dSYM` bundle
+of over 100 MB on macOS), and each is published as
+`kusto-<rid>-symbols.zip` (Windows) or `kusto-<rid>-symbols.tar.gz` so crashes
+can be symbolicated without every install carrying them. Extract the file next
+to `kusto`, or point your debugger (`windbg`, `gdb`/`lldb`, or `atos`) at it.
+The Windows `.pdb` still matches the signed `kusto.exe`, because signing doesn't
+change the binary's debug identity. `checksums.txt` lists them, and
+`release-metadata.json` lists them under `symbols` rather than `assets`, so
+installers and self-update never select one.
+
 Each archive contains:
 
 - `kusto.exe` on Windows or `kusto` on Unix
-- the platform's SkiaSharp, HarfBuzzSharp, and libsodium native sidecars
+- the platform's SkiaSharp and HarfBuzzSharp native sidecars
+- the MSAL runtime native sidecar, on every platform except Linux Arm64
+- Hex1b's terminal interop library on Linux and macOS
 - `LICENSE`
 - `THIRD-PARTY-NOTICES.md`
 - `payload-manifest.json`
+
+Hex1b's Windows pseudo-terminal host (`conpty.dll`, `OpenConsole.exe`, and
+`hex1bpty.exe`) is excluded from every payload. The CLI never uses it, and
+because the install directory is on `PATH`, other applications could load
+`conpty.dll` from it and lock the install directory's files.
 
 `payload-manifest.json` is a sorted list of every install-managed file except
 the manifest itself. Packaging, installers, and self-update reject missing,
@@ -316,14 +347,36 @@ installer once; subsequent updates use the manifest-driven contract.
 The updater validates the downloaded version and packaged chart stack before
 staging. It performs a manifest-managed file transaction:
 
-- Existing managed files are copied to a backup before mutation.
+- Existing managed files are moved (Windows) or copied (Unix) to a backup
+  before mutation. Windows allows renaming a file that another process is
+  running or has loaded, so files in use block neither the update nor its
+  rollback.
 - Unrelated install-directory files, including generated completion scripts,
   are preserved.
 - Unix replaces managed files in-process.
 - Windows starts a detached helper, waits for the active process to exit, then
   replaces managed files while holding the update lock.
-- The backup remains until the new CLI passes `_diag chart-self-test`.
-- Any failure restores the previous payload.
+- The backup remains until the new CLI passes `_diag chart-self-test`. Previous
+  files that are still in use stay in the backup until a later update or
+  install removes it.
+- Any failure restores the previous payload. On Windows, if a file can't be
+  restored, the failure is still recorded and the unrestored files stay in the
+  backup. The Windows helper also deletes the staged copy, since every update
+  stages a fresh one.
+- Because `kusto update` exits before the Windows helper runs, the helper
+  writes its outcome (`success`, the target `version`, and on failure an
+  `error` that names the file it couldn't replace) to `update-result.json` in
+  the Kusto home directory. Starting an install discards the previous result,
+  and the next command that checks for updates reads and deletes the file. A
+  failure is printed once to stderr in place of that run's update reminder; a
+  success, an unreadable file, or a failure for a version that is already
+  installed prints nothing. Nothing retries automatically.
+- Files that earlier releases installed but no longer ship (Hex1b's
+  pseudo-terminal host) are removed even when no manifest lists them.
+- An installation that never records a result (for example because the
+  machine restarted) stops blocking new updates after 10 minutes.
+
+The Windows installer script uses the same move-aside transaction.
 
 ## Install script publication
 
@@ -530,6 +583,7 @@ Release support is implemented by:
 - `scripts/Publish-NativeAsset.ps1`
 - `scripts/merge-release-bundle.cs`
 - `scripts/update-release-bundle-metadata.cs`
+- `scripts/Test-ReleaseBundle.ps1` (covers the two bundle scripts above)
 - `scripts/expand-windows-release-assets.cs`
 - `scripts/compress-windows-release-assets.cs`
 - `scripts/write-install-scripts-manifest.cs`

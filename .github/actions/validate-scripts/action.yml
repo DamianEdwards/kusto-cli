@@ -137,3 +137,8 @@ runs:
           echo "Building $1"
           dotnet build "$1"
         ' _
+
+    - name: Validate release bundle scripts
+      if: steps.changes.outputs.should-run == 'true'
+      shell: pwsh
+      run: ./scripts/Test-ReleaseBundle.ps1

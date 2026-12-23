@@ -6,6 +6,10 @@ internal sealed class UpdateCheckCache(string path, ILogger logger)
 {
     internal static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
 
+    // A check that fails (for example offline or rate limited) or never finishes is retried sooner, so a temporary
+    // problem doesn't hide an available update for a whole interval.
+    internal static readonly TimeSpan FailedCheckRetryInterval = TimeSpan.FromMinutes(30);
+
     public bool IsDue(DateTimeOffset now)
     {
         try
@@ -130,8 +134,10 @@ internal sealed class UpdateCheckCache(string path, ILogger logger)
             return null;
         }
 
-        // Record the attempt before contacting the server, retaining a known update on failure.
-        if (lease is not null && !Save(ReadVersion(), DateTimeOffset.UtcNow) && background)
+        // Record the attempt before contacting the server, retaining a known update on failure. The attempt is
+        // backdated so the next check is due after FailedCheckRetryInterval unless this one succeeds.
+        var attemptTime = DateTimeOffset.UtcNow - CheckInterval + FailedCheckRetryInterval;
+        if (lease is not null && !Save(ReadVersion(), attemptTime) && background)
         {
             return null;
         }
