@@ -161,9 +161,10 @@ jobs:
           name: Test Results (macos-latest)
           path: ./test-results/*.trx
           reporter: dotnet-trx
-      - name: Validate macOS ARM64 NativeAOT publish
+      - name: Validate macOS ARM64 NativeAOT package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: dotnet publish ./src/Kusto.Cli/Kusto.Cli.csproj --configuration Release --runtime osx-arm64 --self-contained true --nologo --tl:off -p:ContinuousIntegrationBuild=true
+        shell: pwsh
+        run: ./scripts/Test-PackagedArchive.ps1 -RuntimeIdentifier osx-arm64
 
   publish-aot-macos:
     name: publish-aot (macos-latest, osx-arm64)

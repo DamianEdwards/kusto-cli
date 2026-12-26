@@ -53,6 +53,7 @@ namespace Kusto.Cli;
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(TabularData))]
 [JsonSerializable(typeof(UpdateState))]
+[JsonSerializable(typeof(DetachedInstallResult))]
 [JsonSerializable(typeof(HintState))]
 [JsonSerializable(typeof(PayloadManifest))]
 [JsonSerializable(typeof(QueuedUsageEvent))]

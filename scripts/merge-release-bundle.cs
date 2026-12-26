@@ -40,6 +40,7 @@ command.SetAction(parseResult => ExecuteHandled(() =>
 
     var allFiles = Directory.EnumerateFiles(inputDirectory, "*", SearchOption.AllDirectories).ToArray();
     var assets = new List<ReleaseAsset>();
+    var symbols = new List<SymbolsAsset>();
     string? sourceCommit = null;
 
     foreach (var metadataFile in metadataFiles)
@@ -68,13 +69,7 @@ command.SetAction(parseResult => ExecuteHandled(() =>
             throw new InvalidOperationException("Per-asset metadata contains inconsistent source commits.");
         }
 
-        var assetPath = allFiles.SingleOrDefault(path =>
-            string.Equals(Path.GetFileName(path), metadata.AssetName, StringComparison.Ordinal));
-        if (assetPath is null)
-        {
-            throw new FileNotFoundException($"Asset '{metadata.AssetName}' referenced by '{metadataFile}' was not found.");
-        }
-
+        var assetPath = FindReferencedFile(allFiles, metadata.AssetName, metadataFile);
         File.Copy(assetPath, Path.Combine(outputDirectory, Path.GetFileName(assetPath)), overwrite: true);
         assets.Add(new ReleaseAsset(
             metadata.AssetName,
@@ -84,6 +79,22 @@ command.SetAction(parseResult => ExecuteHandled(() =>
             metadata.FileType,
             metadata.CommandName,
             metadata.Sha256));
+
+        if (!string.IsNullOrWhiteSpace(metadata.SymbolsAssetName))
+        {
+            if (string.IsNullOrWhiteSpace(metadata.SymbolsSha256))
+            {
+                throw new InvalidOperationException(
+                    $"Metadata file '{metadataFile}' names symbols asset '{metadata.SymbolsAssetName}' without its SHA-256.");
+            }
+
+            var symbolsPath = FindReferencedFile(allFiles, metadata.SymbolsAssetName, metadataFile);
+            File.Copy(symbolsPath, Path.Combine(outputDirectory, Path.GetFileName(symbolsPath)), overwrite: true);
+            symbols.Add(new SymbolsAsset(
+                metadata.SymbolsAssetName,
+                metadata.RuntimeIdentifier,
+                metadata.SymbolsSha256));
+        }
     }
 
     var requiredRids = new HashSet<string>(
@@ -97,21 +108,30 @@ command.SetAction(parseResult => ExecuteHandled(() =>
     }
 
     var sortedAssets = assets.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToArray();
+    var sortedSymbols = symbols.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToArray();
     File.WriteAllLines(
         Path.Combine(outputDirectory, "checksums.txt"),
-        sortedAssets.Select(asset => $"{asset.Sha256}  {asset.Name}"));
+        sortedAssets.Select(asset => (asset.Name, asset.Sha256))
+            .Concat(sortedSymbols.Select(asset => (asset.Name, asset.Sha256)))
+            .OrderBy(entry => entry.Name, StringComparer.Ordinal)
+            .Select(entry => $"{entry.Sha256}  {entry.Name}"));
 
     var releaseMetadata = new ReleaseMetadata(
         releaseVersion,
         sourceCommit,
         sortedAssets,
-        sortedAssets.Where(asset => asset.Platform == "win").ToArray());
+        sortedAssets.Where(asset => asset.Platform == "win").ToArray(),
+        sortedSymbols);
     File.WriteAllText(
         Path.Combine(outputDirectory, "release-metadata.json"),
         JsonSerializer.Serialize(releaseMetadata, BundleJsonContext.Default.ReleaseMetadata));
 }));
 
 return command.Parse(args).Invoke();
+
+static string FindReferencedFile(string[] files, string fileName, string metadataFile)
+    => files.SingleOrDefault(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.Ordinal))
+        ?? throw new FileNotFoundException($"Asset '{fileName}' referenced by '{metadataFile}' was not found.");
 
 static void ExecuteHandled(Action action)
 {
@@ -144,7 +164,9 @@ internal sealed record AssetMetadata(
     string FileType,
     string CommandName,
     string Sha256,
-    string? SourceCommit);
+    string? SourceCommit,
+    string? SymbolsAssetName = null,
+    string? SymbolsSha256 = null);
 
 internal sealed record ReleaseAsset(
     string Name,
@@ -155,11 +177,18 @@ internal sealed record ReleaseAsset(
     string CommandName,
     string Sha256);
 
+// Debug symbols stay out of Assets so installers and self-update never treat them as a payload.
+internal sealed record SymbolsAsset(
+    string Name,
+    string RuntimeIdentifier,
+    string Sha256);
+
 internal sealed record ReleaseMetadata(
     string Version,
     string? SourceCommit,
     IReadOnlyList<ReleaseAsset> Assets,
-    IReadOnlyList<ReleaseAsset> WindowsAssets);
+    IReadOnlyList<ReleaseAsset> WindowsAssets,
+    IReadOnlyList<SymbolsAsset> Symbols);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(AssetMetadata))]

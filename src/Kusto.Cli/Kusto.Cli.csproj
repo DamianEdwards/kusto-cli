@@ -43,6 +43,20 @@
   </ItemGroup>
 
   <!--
+    Hex1b ships a Windows ConPTY host for running child processes in a pseudo-terminal. The CLI only renders
+    in-memory terminals, so nothing loads these files. Shipping them is harmful: other terminal apps load conpty.dll
+    from directories on PATH, and the OpenConsole.exe processes it starts then lock the install directory.
+  -->
+  <Target Name="ExcludeHex1bPseudoTerminalHost" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+        Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'Hex1b' and ('%(NativeCopyLocalItems.Filename)' == 'conpty' or '%(NativeCopyLocalItems.Filename)' == 'OpenConsole' or '%(NativeCopyLocalItems.Filename)' == 'hex1bpty')" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+        Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Hex1b' and ('%(RuntimeTargetsCopyLocalItems.Filename)' == 'conpty' or '%(RuntimeTargetsCopyLocalItems.Filename)' == 'OpenConsole' or '%(RuntimeTargetsCopyLocalItems.Filename)' == 'hex1bpty')" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     Usage telemetry is only sent by builds that embed an Application Insights connection string
     (CI sets KUSTO_APPLICATIONINSIGHTS_CONNECTION_STRING for dev and release builds). The send interval is
     the minimum number of minutes between background sends. See PRIVACY.md.

@@ -35,6 +35,7 @@ public sealed class UpdateCheckCacheTests
         Assert.Equal(NewUpdate, await fixture.Cache.CheckAsync(Check, true, default));
         Assert.Null(await fixture.Cache.CheckAsync(Check, true, default));
         Assert.Equal(1, calls);
+        Assert.False(fixture.Cache.IsDue(DateTimeOffset.UtcNow.AddHours(1)));
         Assert.Equal(NewUpdate, await fixture.Cache.CheckAsync(Check, false, default));
         Assert.Equal(2, calls);
     }
@@ -78,7 +79,7 @@ public sealed class UpdateCheckCacheTests
     }
 
     [Fact]
-    public async Task CheckAsync_FailureRetainsVersionAndThrottlesRetry()
+    public async Task CheckAsync_FailureRetainsVersionAndRetriesAfterThirtyMinutes()
     {
         using var fixture = new CacheFixture();
         using (fixture.Cache.TryAcquireLock())
@@ -86,25 +87,40 @@ public sealed class UpdateCheckCacheTests
             fixture.Cache.Save("2.0.0", DateTimeOffset.UtcNow.AddHours(-7));
         }
 
+        var before = DateTimeOffset.UtcNow;
         await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Cache.CheckAsync(
             _ => throw new HttpRequestException("Offline"), true, default));
+        var after = DateTimeOffset.UtcNow;
         Assert.Equal("2.0.0", fixture.Cache.ReadVersion());
-        Assert.False(fixture.Cache.IsDue(DateTimeOffset.UtcNow));
+        AssertRetryDueAfterThirtyMinutes(fixture.Cache, before, after);
         using var lease = fixture.Cache.TryAcquireLock();
         Assert.NotNull(lease);
     }
 
     [Fact]
-    public async Task CheckAsync_CancellationReleasesLockAndThrottlesRetry()
+    public async Task CheckAsync_CancellationReleasesLockAndRetriesAfterThirtyMinutes()
     {
         using var fixture = new CacheFixture();
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
+        var before = DateTimeOffset.UtcNow;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Cache.CheckAsync(
             ct => Task.FromCanceled<UpdateCheckResult?>(ct), true, cancellation.Token));
-        Assert.False(fixture.Cache.IsDue(DateTimeOffset.UtcNow));
+        var after = DateTimeOffset.UtcNow;
+        AssertRetryDueAfterThirtyMinutes(fixture.Cache, before, after);
         using var lease = fixture.Cache.TryAcquireLock();
         Assert.NotNull(lease);
+    }
+
+    private static void AssertRetryDueAfterThirtyMinutes(
+        UpdateCheckCache cache,
+        DateTimeOffset before,
+        DateTimeOffset after)
+    {
+        // Allow for file systems that store timestamps with whole-second precision.
+        Assert.False(cache.IsDue(after));
+        Assert.False(cache.IsDue(before.AddMinutes(30).AddSeconds(-2)));
+        Assert.True(cache.IsDue(after.AddMinutes(30).AddSeconds(2)));
     }
 
     [Fact]

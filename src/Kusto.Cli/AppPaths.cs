@@ -47,6 +47,9 @@ internal static class AppPaths
     public static string GetUpdateCheckPath()
         => Path.Combine(GetAppHomeDirectory(), "update-check");
 
+    public static string GetUpdateResultPath()
+        => Path.Combine(GetAppHomeDirectory(), "update-result.json");
+
     public static string GetHintStatePath()
         => Path.Combine(GetAppHomeDirectory(), "hint-state.json");
 

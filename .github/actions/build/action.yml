@@ -47,22 +47,11 @@ runs:
           throw "The 'aot-runtime-identifier' input is required when validate-native-aot is enabled."
         }
 
-        $arguments = @(
-          'publish',
-          './src/Kusto.Cli/Kusto.Cli.csproj',
-          '--configuration', 'Release',
-          '--runtime', '${{ inputs.aot-runtime-identifier }}',
-          '--self-contained', 'true',
-          '--nologo',
-          '--tl:off',
-          '-p:ContinuousIntegrationBuild=true'
-        )
+        # Packages the archive and the separate symbols asset the way releases do, then smoke-tests the archive.
+        $arguments = @{ RuntimeIdentifier = '${{ inputs.aot-runtime-identifier }}' }
 
         if ('${{ inputs.version }}' -ne '') {
-          $arguments += "-p:Version=${{ inputs.version }}"
+          $arguments.Version = '${{ inputs.version }}'
         }
 
-        & dotnet @arguments
-        if ($LASTEXITCODE -ne 0) {
-          throw "dotnet publish failed for runtime '${{ inputs.aot-runtime-identifier }}'."
-        }
+        ./scripts/Test-PackagedArchive.ps1 @arguments

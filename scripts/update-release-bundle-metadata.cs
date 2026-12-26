@@ -37,16 +37,29 @@ command.SetAction(parseResult => ExecuteHandled(() =>
         })
         .OrderBy(asset => asset.Name, StringComparer.Ordinal)
         .ToArray();
+    var updatedSymbols = (metadata.Symbols ?? [])
+        .Select(symbols =>
+        {
+            var symbolsPath = Path.Combine(bundleDirectory, symbols.Name);
+            EnsureFileExists(symbolsPath, "Symbols asset");
+            return symbols with { Sha256 = ComputeSha256(symbolsPath) };
+        })
+        .OrderBy(symbols => symbols.Name, StringComparer.Ordinal)
+        .ToArray();
 
     File.WriteAllLines(
         Path.Combine(bundleDirectory, "checksums.txt"),
-        updatedAssets.Select(asset => $"{asset.Sha256}  {asset.Name}"));
+        updatedAssets.Select(asset => (asset.Name, asset.Sha256))
+            .Concat(updatedSymbols.Select(symbols => (symbols.Name, symbols.Sha256)))
+            .OrderBy(entry => entry.Name, StringComparer.Ordinal)
+            .Select(entry => $"{entry.Sha256}  {entry.Name}"));
 
     var updatedMetadata = new ReleaseMetadataDocument(
         metadata.Version,
         metadata.SourceCommit,
         updatedAssets,
-        updatedAssets.Where(asset => asset.Platform == "win").ToArray());
+        updatedAssets.Where(asset => asset.Platform == "win").ToArray(),
+        updatedSymbols);
     File.WriteAllText(
         metadataPath,
         JsonSerializer.Serialize(updatedMetadata, BundleMetadataJsonContext.Default.ReleaseMetadataDocument));
@@ -94,7 +107,8 @@ internal sealed record ReleaseMetadataDocument(
     string Version,
     string? SourceCommit,
     IReadOnlyList<ReleaseAsset> Assets,
-    IReadOnlyList<ReleaseAsset> WindowsAssets);
+    IReadOnlyList<ReleaseAsset> WindowsAssets,
+    IReadOnlyList<SymbolsAsset>? Symbols = null);
 
 internal sealed record ReleaseAsset(
     string Name,
@@ -103,6 +117,11 @@ internal sealed record ReleaseAsset(
     string Architecture,
     string FileType,
     string CommandName,
+    string Sha256);
+
+internal sealed record SymbolsAsset(
+    string Name,
+    string RuntimeIdentifier,
     string Sha256);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
