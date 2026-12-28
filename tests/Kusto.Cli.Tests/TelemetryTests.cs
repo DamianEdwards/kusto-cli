@@ -883,6 +883,28 @@ public sealed class TelemetryWireTests : IDisposable
     }
 
     [Fact]
+    public void Send_IgnoresOtelSdkDisabled()
+    {
+        const string name = "OTEL_SDK_DISABLED";
+        _originalEnvironment[name] = Environment.GetEnvironmentVariable(name);
+        Environment.SetEnvironmentVariable(name, "true");
+        var storage = new TelemetryStorage(_directory.File("telemetry-id"), _directory.File("telemetry"), TimeProvider.System, NullLogger.Instance);
+        storage.Queue.TryEnqueue(TelemetryTestData.CreateEvent(DateTimeOffset.UtcNow));
+        var capture = new CaptureHandler(HttpStatusCode.OK);
+        using var client = new HttpClient(capture);
+        var options = TelemetrySender.CreateExporterOptions(ConnectionString);
+        options.Transport = new HttpClientTransport(client);
+        var settings = TelemetrySettings.Create(_ => null, ConnectionString, null);
+
+        var result = new TelemetrySender(settings, storage, () => new AzureMonitorLogExporter(options), NullLogger.Instance)
+            .Send(background: false, TimeSpan.FromSeconds(10));
+
+        Assert.Equal(TelemetrySendStatus.Sent, result.Status);
+        Assert.Single(capture.Bodies);
+        Assert.Empty(storage.Queue.GetPendingFiles());
+    }
+
+    [Fact]
     public void AzureMonitorRejection_KeepsQueuedEvents()
     {
         var storage = new TelemetryStorage(_directory.File("telemetry-id"), _directory.File("telemetry"), TimeProvider.System, NullLogger.Instance);
