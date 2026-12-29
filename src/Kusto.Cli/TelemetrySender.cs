@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Azure.Monitor.OpenTelemetry.Exporter;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
 using OpenTelemetry.Logs;
@@ -166,6 +168,9 @@ internal sealed class TelemetrySender(
         => LoggerFactory.Create(builder =>
         {
             builder.SetMinimumLevel(LogLevel.Information);
+            // OpenTelemetry reads environment variables unless a configuration is registered. An empty one keeps
+            // OTEL_SDK_DISABLED, which is for developer telemetry only, from disabling this pipeline.
+            builder.Services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
             builder.AddOpenTelemetry(options =>
             {
                 // Never import OTEL_RESOURCE_ATTRIBUTES or resource detectors into usage data.
